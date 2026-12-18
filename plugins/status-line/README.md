@@ -1,6 +1,6 @@
 # Claude Code Status Line
 
-**Version 1.6.1.** A status line for Claude Code on Windows. It shows the model, how full the context is, how much the session has used, your Git state and your usage limits, all at the bottom of the screen.
+**Version 1.6.2.** A status line for Claude Code on Windows. It shows the model, how full the context is, how much the session has used, your Git state and your usage limits, all at the bottom of the screen.
 
 ![The status line in Windows Terminal: model, context bar, session tokens, time and cost; workspace and session; Git state; 5h and 7d pace calendars](assets/statusline.png)
 
@@ -8,7 +8,7 @@
 Opus 5.5 high ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 62% of 400K (1M) | session i 346 o 119.8K cache w 443.3K cache r 20.1M | API 4m S 7h 20m | $2.03
 D:\work\my-project | Refactor status output | +12 -3
 owner/repo | ● synced | main
-5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 41m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h | status line v1.6.1
+5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 41m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h | s.l. v1.6.2
 ```
 
 ## What you see
@@ -146,7 +146,7 @@ $Line5Layout = @()
 | `git_sync` | `● synced`, `○ synced dirty`, `○ ahead 2`, `○ behind 1`, `○ diverged 1/3`, `○ no upstream` |
 | `git_detail` | Branch, and staged, unstaged, untracked and conflicted file counts |
 | `rate_limits` | 5-hour and 7-day pace calendars and a spend limit bar, with reset countdowns; see [Rate limits](#rate-limits) |
-| `statusline_version` | This status line's version, dim (`status line v1.6.1`) |
+| `statusline_version` | This status line's version, dim (`s.l. v1.6.2`) |
 | `version` | Not in the default layout. Claude Code's version, dim (`v2.1.351`) |
 
 ### Context bar

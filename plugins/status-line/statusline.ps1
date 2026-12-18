@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.6.1
+# Version: 1.6.2
 #
 # Claude Code runs this script on every status line refresh and pipes a JSON payload
 # (model, context window, cost, rate limits, workspace...) to its stdin. The script
@@ -31,7 +31,7 @@
 #     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.6.1'
+$script:StatuslineVersion = '1.6.2'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -1325,7 +1325,7 @@ function Resolve-Segment([string]$Name, $Payload, $GitSnapshot, [string]$Workspa
         'cost' { return Get-CostSegment $Payload }
         'rate_limits' { return Get-RateLimitSegment $Payload }
         'mode' { return Get-ModeSegment $Payload }
-        'statusline_version' { return "$($script:Dim)status line v$($script:StatuslineVersion)$($script:Reset)" }
+        'statusline_version' { return "$($script:Dim)s.l. v$($script:StatuslineVersion)$($script:Reset)" }
         'version' {
             $version = Get-SafeText (Get-Field $Payload 'version')
             if ($version) { return "$($script:Dim)v$version$($script:Reset)" }

@@ -169,7 +169,7 @@ try {
     $badReset.rate_limits.seven_day.resets_at = 1e300
     $badPlain = Invoke-StatusLine ($badReset | ConvertTo-Json -Depth 8 -Compress)
     Assert-Contains $badPlain @("$([char]0x21BB) 4h 1m", '7d 82%')
-    if (($badPlain -split "`n")[-1] -notmatch 'status line v\d+\.\d+\.\d+$') { throw "Bottom row should end with the status line version: $badPlain" }
+    if (($badPlain -split "`n")[-1] -notmatch 's\.l\. v\d+\.\d+\.\d+$') { throw "Bottom row should end with the s.l. version: $badPlain" }
 
     # Invalid JSON must not fail.
     [void](Invoke-StatusLine 'not-json')
