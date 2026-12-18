@@ -99,17 +99,19 @@ try {
     $rawLine1 = (Invoke-StatusLine $payload -Raw) -split "`n" | Select-Object -First 1
     $expectedBarStart = "$esc[38;5;250m$cell$cell$esc[0m$esc[32m$cell"   # 2 light grey, then green
     if (-not $rawLine1.Contains($expectedBarStart)) { throw "Context bar should start with 2 grey overhead cells, then green: $rawLine1" }
-    if ($lines[0] -notmatch 'cost \$0\.01$') { throw "Cost should end line 1: $($lines[0])" }
+    if ($lines[0] -notmatch ' \$0\.01$' -or $lines[0] -match 'cost') { throw "Cost value alone should end line 1: $($lines[0])" }
     Assert-Contains $plain @(
         '43% of 200K',
         'session i 65 o 12.2K cache w 1.5K cache r 270K',   # main (A, S, B) + subagent X
-        'API 1m session 54m',
+        'API 1m S 54m',
         'D:\TEST', 'Status line test', '+12', '-3', 'example/project',
         '11m ahead', "$([char]0x21BB) 4h 1m",
         '~1d 18h ahead', "$([char]0x21BB) 3d 0h"
     )
-    if ($plain -notmatch "$([char]0x21BB) 4h 1m \d\d:\d\d") { throw "5h reset time missing: $plain" }
-    if ($plain -notmatch "$([char]0x21BB) 3d 0h \d{4}-\d\d-\d\d \d\d:\d\d") { throw "7d reset date and time missing: $plain" }
+    if ($plain -notmatch "$([char]0x21BB) 4h 1m( |$)") { throw "5h reset countdown missing: $plain" }
+    if ($plain -match "4h 1m \d\d:\d\d") { throw "5h reset clock time shown while ShowResetTime is off: $plain" }
+    if ($plain -notmatch "$([char]0x21BB) 3d 0h( |$)") { throw "7d reset countdown missing: $plain" }
+    if ($plain -match "3d 0h \d{4}-\d\d-\d\d") { throw "7d reset date shown while ShowResetTime is off: $plain" }
     if ($plain -notmatch "5h $cell" -or $plain -notmatch "7d $cell") { throw "5h and 7d should show the pace calendar without a percentage: $plain" }
     foreach ($absent in @('pace ', 'i 4.5K', 'v2.1.351', '200K+', 'thinking')) {
         if ($plain.Contains($absent)) { throw "Output should not contain '$absent': $plain" }

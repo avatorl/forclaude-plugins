@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.4.1
+# Version: 1.5.0
 #
 # Claude Code pipes a JSON status payload to stdin on every refresh; this script
 # renders it as up to five ANSI-colored lines. Each line is a list of segment names
@@ -24,6 +24,10 @@ $ShowSectionLabels = $false
 
 # $true prefixes the model with the subscription plan ("Pro", "Max").
 $ShowPlanName = $false
+
+# $true also shows the local reset time after the 5h and 7d countdowns
+# ("↻ 4h 1m 15:10", "↻ 6d 5h 2026-12-23 18:00"); $false shows only the countdown.
+$ShowResetTime = $false
 
 # Duration segment: 'show-available' shows whichever of API/session exists;
 # 'require-both' hides the Time segment unless both values exist.
@@ -797,7 +801,7 @@ function Get-TokenSummary($Payload) {
     return "$($script:Grey)session$($script:Reset) $($parts -join ' ')"
 }
 
-# Time spent: "API 2m session 7h 17m" (API wait time and wall-clock session time).
+# Time spent: "API 2m S 7h 17m" (API wait time and wall-clock session time, S = session).
 # API time is always shown when a payload exists ("-" when the field is missing);
 # session time from 30 seconds. 'require-both' hides the segment unless both have data.
 function Get-DurationSegment($Payload) {
@@ -807,7 +811,7 @@ function Get-DurationSegment($Payload) {
     if ($script:DurationFallbackMode -eq 'require-both' -and ($api -eq '-' -or -not $session)) { return $null }
     $parts = [System.Collections.Generic.List[string]]::new()
     $parts.Add("$($script:Dim)API$($script:Reset) $($script:Cyan)$api$($script:Reset)")
-    if ($session) { $parts.Add("$($script:Dim)session$($script:Reset) $session") }
+    if ($session) { $parts.Add("$($script:Dim)S$($script:Reset) $session") }
     return $parts -join ' '
 }
 
@@ -866,12 +870,12 @@ function Find-PlanName {
     } catch { return $null }
 }
 
-# Session cost: "cost $0.97".
+# Session cost: "$0.97".
 function Get-CostSegment($Payload) {
     $cost = Get-Number (Get-Field $Payload 'cost.total_cost_usd')
     if ($null -eq $cost) { return $null }
     $amount = '$' + $cost.ToString('0.00', [cultureinfo]::InvariantCulture)
-    return "$($script:Dim)cost$($script:Reset) $($script:Grey)$amount$($script:Reset)"
+    return "$($script:Grey)$amount$($script:Reset)"
 }
 
 # ---------------------------------------------------------------------------
@@ -988,7 +992,7 @@ function Get-PaceMeter($UsedPercentage, [double]$SecondsLeft, [double]$WindowSec
     return "$cal $($script:Green)$deltaTime behind$rst"
 }
 
-# Rate limits: "5h <pace> 11m ahead ↻ 4h 1m 15:10 | 7d <pace> on pace ↻ 6d 5h 2026-12-23 18:00 | spend ▉▉▉ 40% ↻ 10d 0h".
+# Rate limits: "5h <pace> 11m ahead ↻ 4h 1m | 7d <pace> on pace ↻ 6d 5h | spend ▉▉▉ 40% ↻ 10d 0h".
 # Windows with Seconds > 0 (5h, 7d) get a pace calendar instead of a usage bar and percentage.
 # Per window: PaceSlots (calendar cells), ResetTimeFormat (local reset time), GapInHours
 # (round the gap to hours), OnPacePoints / HighUsagePercent / HighUsageOnPacePoints
@@ -1032,7 +1036,7 @@ function Get-RateLimitSegment($Payload) {
             # Reset info after the pace calendar and its ahead/behind label.
             $text += " $($script:Dim)$($script:ResetIcon) $(Format-Countdown $secondsLeft)$($script:Reset)"
             # Local reset time, e.g. "15:10" or "2026-12-20 11:09".
-            if ($window.ResetTimeFormat) {
+            if ($script:ShowResetTime -and $window.ResetTimeFormat) {
                 $resetLocal = [DateTimeOffset]::UtcNow.AddSeconds($secondsLeft).ToLocalTime()
                 $text += " $($script:Dim)$($resetLocal.ToString($window.ResetTimeFormat, [cultureinfo]::InvariantCulture))$($script:Reset)"
             }

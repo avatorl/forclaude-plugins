@@ -1,16 +1,16 @@
 # Claude Code Status Line
 
-Version **1.4.1** is a dependency-free PowerShell 7+ status line for Claude Code on Windows, installable as a Claude Code plugin. It renders Claude Code's status JSON as up to five ANSI-colored lines with model, context usage, session token totals, time and cost, workspace, Git state, and rate limits with a pace calendar.
+Version **1.5.0** is a dependency-free PowerShell 7+ status line for Claude Code on Windows, installable as a Claude Code plugin. It renders Claude Code's status JSON as up to five ANSI-colored lines with model, context usage, session token totals, time and cost, workspace, Git state, and rate limits with a pace calendar.
 
 ## Display
 
 ![The status line in Windows Terminal: model, context bar, session tokens, time and cost; workspace and session; Git state; 5h and 7d pace calendars](assets/statusline.png)
 
 ```text
-Opus 5.5 high ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 62% of 400K (1M) | session i 346 o 119.8K cache w 443.3K cache r 20.1M | API 4m session 7h 20m | cost $2.03
+Opus 5.5 high ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 62% of 400K (1M) | session i 346 o 119.8K cache w 443.3K cache r 20.1M | API 4m S 7h 20m | $2.03
 D:\work\my-project | Refactor status output | +12 -3
 owner/repo | ● synced | main
-5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 11m ahead ↻ 4h 1m 15:10 | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h 2026-12-20 11:09
+5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 11m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h
 ```
 
 Segments disappear when their source data is not present. Rate-limit values appear only when Claude Code provides them for the current account or gateway. The only network access is an optional background `git fetch` (see `$GitFetchRefreshSeconds`); everything else is read locally.
@@ -86,6 +86,7 @@ Other settings:
 | --- | --- | --- |
 | `$ShowSectionLabels` | `$false` | `$true` adds `Tokens:`, `Time:` and `Usage:` labels |
 | `$ShowPlanName` | `$false` | `$true` puts the subscription plan (`Pro`, `Max`) before the model name |
+| `$ShowResetTime` | `$false` | `$true` adds the local reset time (5h: `15:10`, 7d: `2026-12-20 11:09`) after the reset countdowns |
 | `$DurationFallbackMode` | `'show-available'` | `'require-both'` hides the time segment unless both API and session durations exist |
 | `$DebugLog` | `$false` | `$true` appends the raw stdin JSON to `statusline.stdin.log` next to the script |
 | `$GitFetchRefreshSeconds` | `300` | Starts a hidden `git fetch` in the background at most this often, so ahead/behind stays current. `0` disables it. |
@@ -116,8 +117,8 @@ When no width is available (for example when you run the script by hand with pip
 | `context_bar` | Context usage bar, percentage and window size; see [Context bar](#context-bar) |
 | `tokens` | Session token totals: `session i … o … cache w … cache r …`; see [Session tokens](#session-tokens) |
 | `last_call_tokens` | Not in the default layout. The latest call's input, output, cache-write and cache-read tokens (zero values hidden). While a response streams, output can briefly show a partial count. |
-| `duration` | API wait time, always shown (`-` without data, `<1m`, `1m`, `11m`, `1h34m`), and wall-clock session time from 30 seconds (`7h 20m`) |
-| `cost` | Estimated session cost in USD, as reported by Claude Code (dark grey `cost` label, light grey amount) |
+| `duration` | API wait time, always shown (`-` without data, `<1m`, `1m`, `11m`, `1h34m`), and wall-clock session time from 30 seconds, labelled `S` (`S 7h 20m`) |
+| `cost` | Estimated session cost in USD, as reported by Claude Code (light grey amount, no label) |
 | `path` | Current workspace directory |
 | `added_dirs` | Count of directories added with `/add-dir` (`+2 dirs`), hidden when none |
 | `session_name` | Custom or generated session title, when available |
@@ -151,12 +152,12 @@ When no width is available (for example when you run the script by hand with pip
 ### Rate limits
 
 ```text
-5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 11m ahead ↻ 4h 1m 15:10
+5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 11m ahead ↻ 4h 1m
 ```
 
 - **No percentage** for 5h and 7d: the pace calendar shows usage against time instead. The percentage appears only while there is no reset time to draw a calendar from. The spend limit keeps its percentage (green, yellow from 75%, red from 90%).
 - **Pace calendar**, modeled on the Copilot status line: the window as time slots (5h: 20 x 15 min, 7d: 42 x 4 hours). Light grey slots are past, `◆` is now, dark grey slots are future. Green slots before `◆` mean usage trails an even pace; red slots after `◆` mean it runs ahead. The gap is shown as time: `21m behind`, `1h 5m ahead`, `on pace`, or `limit reached`. For 7d it is rounded to whole hours (`~2h ahead`, `~1d 17h behind`), since one reported percentage point there is about 1h 41m. A 7d gap of up to 5 points (8.4 hours) either way is `on pace`, so a single percentage step does not flip the label. From 95% used the tolerance drops to 1 point (1h 41m), so running ahead shows while little allowance is left.
-- **Reset**: countdown (`↻ 4h 1m`) and local reset time (5h: `15:10`, 7d: `2026-12-20 11:09`).
+- **Reset**: countdown (`↻ 4h 1m`, `↻ 3d 0h`). With `$ShowResetTime = $true` the local reset time follows it (5h: `15:10`, 7d: `2026-12-20 11:09`); off by default.
 - A spend limit, when present, is shown as a 10-cell usage bar with its reset countdown.
 
 ### Colors
@@ -164,7 +165,7 @@ When no width is available (for example when you run the script by hand with pip
 Text uses one light grey and one dark grey, so labels look the same everywhere:
 
 - **Light grey** (`38;5;250`): `Pro`, `of 400K`, `session` before the token totals, `5h`, `7d`, `spend`, `on pace`, the workspace path, cache write and read values, the cost amount. Context overhead cells and past pace slots use the same light grey.
-- **Dark grey** (`90`): effort and mode (`medium`, `fast`), `(1M)`, token labels (`i`, `o`, `cache w`, `cache r`), `API` and `session` in the time segment, `cost`, the session name, `○`, `+2 dirs`, reset countdowns and times, and the `|` separators.
+- **Dark grey** (`90`): effort and mode (`medium`, `fast`), `(1M)`, token labels (`i`, `o`, `cache w`, `cache r`), `API` and `S` in the time segment, the session name, `○`, `+2 dirs`, reset countdowns and times, and the `|` separators.
 - **Values** keep their own colors: model and API time cyan, percentages green/yellow/red, input and output token counts by size, lines added green and removed red. Plain values (small token counts, session time, repo, Git state and branch) use the terminal's default color.
 
 ## Data and behavior
