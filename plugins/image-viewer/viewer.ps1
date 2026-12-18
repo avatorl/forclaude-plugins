@@ -25,6 +25,11 @@
     cellh.txt     text row height in pixels, if the automatic guess is off
     focusback.off do not return focus to the terminal after opening an image
 
+  Safety: the viewer only draws img_<n>.six files from its own StateDir, strips control
+  characters from names and links before printing them, hands only image files to Windows
+  (Enter, 1-9), and never deletes anything itself (Del asks show_image.py, which only removes
+  the pane's own copy).
+
   Keep this file ASCII only: Windows PowerShell 5.1 reads scripts without a BOM as ANSI.
 #>
 param(
@@ -46,6 +51,14 @@ $launching  = Join-Path $StateDir 'launching'
 $closeFlag  = Join-Path $StateDir 'close.flag'
 $selectedPath = Join-Path $StateDir 'selected.json'
 $imageExts  = @('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff', '.ico')
+$footerRows = 6        # rows kept free below the images: two blank lines + four footer lines
+$stateFull  = [IO.Path]::GetFullPath($StateDir).TrimEnd('\') + '\'
+
+function Get-Printable([string]$text) {
+  # items.json is our own file, but never let it put control characters (escape sequences)
+  # on the terminal: strip C0 and C1 controls before printing a name or a link.
+  return ($text -replace '[\x00-\x1F\x7F-\x9F]', '')
+}
 
 function Write-Heartbeat {
   try { [IO.File]::WriteAllText($heartbeat, [DateTime]::UtcNow.ToString('o')) } catch {}
@@ -54,20 +67,30 @@ function Write-Heartbeat {
 function Remove-Selected {
   # Del: take the selected image out of the pane. show_image.py (which owns the stack and its
   # lock) deletes the pane's Sixel copy; the original image file is never touched.
-  if (-not $PyExe -or -not $ShowPy -or $script:items.Count -eq 0) { return }
+  if (-not $PyExe -or -not $ShowPy -or $script:sel -lt 0 -or $script:sel -ge $script:items.Count) { return }
   $src = [string]$script:items[$script:sel].src
   if (-not $src) { return }
-  $script:keepSel = $true                     # stay at the same position after the stack reloads
+  $before = $null
+  try { $before = [IO.File]::GetLastWriteTimeUtc($itemsPath).Ticks } catch {}
   $oldSession = $env:WT_SESSION
   $env:WT_SESSION = Split-Path -Leaf $StateDir  # this pane's own id would point at another folder
-  try { & $PyExe $ShowPy --remove $src | Out-Null } catch {}
+  # "--" ends the options, so no path can be read as one. Output and errors are discarded:
+  # anything printed here would land on top of the images.
+  try { & $PyExe $ShowPy --remove -- $src 2>&1 | Out-Null } catch {}
   $env:WT_SESSION = $oldSession
+  # Keep the selection at the same position, but only if the stack really changed;
+  # otherwise the next new image would not jump to the top as it should.
+  $after = $null
+  try { $after = [IO.File]::GetLastWriteTimeUtc($itemsPath).Ticks } catch {}
+  $script:keepSel = ($after -ne $before)
 }
 
 function Write-Selection {
   # Tell show_image.py (and so Claude) which image is selected: --selected reads this file.
   try {
-    if ($script:items.Count -eq 0) { Remove-Item -LiteralPath $selectedPath -ErrorAction SilentlyContinue; return }
+    if ($script:items.Count -eq 0 -or $script:sel -lt 0 -or $script:sel -ge $script:items.Count) {
+      Remove-Item -LiteralPath $selectedPath -ErrorAction SilentlyContinue; return
+    }
     $it = $script:items[$script:sel]
     $json = ConvertTo-Json -Compress -InputObject ([ordered]@{ number = $script:sel + 1; name = [string]$it.name; src = [string]$it.src })
     [IO.File]::WriteAllText($selectedPath, $json, (New-Object Text.UTF8Encoding($false)))
@@ -161,7 +184,8 @@ function Restore-TerminalFocus {
 }
 
 function Open-Item([int]$index) {
-  if ($index -ge $script:items.Count) { return }
+  # A negative index would wrap around to the end of the list in PowerShell: refuse it.
+  if ($index -lt 0 -or $index -ge $script:items.Count) { return }
   $src = [string]$script:items[$index].src
   if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Leaf)) { return }
   # Only ever hand image files to the shell's default handler.
@@ -176,14 +200,30 @@ function Open-Item([int]$index) {
 
 $items = @()
 
+function Test-OwnSixel([string]$path) {
+  # Only draw Sixel files from this pane's own state folder: their bytes go straight to the
+  # terminal, so a damaged items.json must not point the viewer at any other file.
+  try {
+    $full = [IO.Path]::GetFullPath($path)
+    return $full.StartsWith($stateFull, [StringComparison]::OrdinalIgnoreCase) -and
+           ([IO.Path]::GetFileName($full) -match '^img_\d+\.six$')
+  } catch { return $false }
+}
+
 function Read-Items {
   # Returns $false on a read error (e.g. mid-write) so the caller retries on the next tick.
   try {
     $raw  = [IO.File]::ReadAllText($itemsPath, [Text.Encoding]::UTF8)
     $data = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
-    $script:items = @($data.items | Where-Object { $_ -and $_.six })
+    $script:items = @($data.items | Where-Object { $_ -and $_.six -and (Test-OwnSixel ([string]$_.six)) })
     return $true
   } catch { return $false }
+}
+
+function Limit-Selection {
+  # Keep $sel inside the list after every key, before anything uses it (Enter, Del).
+  if ($script:sel -gt $script:items.Count - 1) { $script:sel = $script:items.Count - 1 }
+  if ($script:sel -lt 0) { $script:sel = 0 }
 }
 
 function Get-Layout([object]$it) {
@@ -198,7 +238,7 @@ function Get-Layout([object]$it) {
 function Get-LastShown([int]$from) {
   # Index of the last image that fits when drawing starts at $from (at least $from itself).
   $rows = [Console]::WindowHeight
-  $used = 6
+  $used = $footerRows
   $last = $from
   for ($i = $from; $i -lt $script:items.Count; $i++) {
     $need = (Get-Layout $script:items[$i])[0] + 1
@@ -221,7 +261,7 @@ function Draw {
   if ($script:top -lt 0) { $script:top = 0 }
   Clear-Host
   $rows  = [Console]::WindowHeight
-  $used  = 6                      # two blank lines and the four footer lines
+  $used  = $footerRows            # rows taken so far: the footer's are reserved up front
   $shown = $script:top - 1
   $out   = [Console]::Out
   $row   = 1                      # screen row (1-based) where the next image starts
@@ -254,13 +294,16 @@ function Draw {
       if ($it.source -eq 'user') { $color = '92' } else { $color = '96' }
       $mark = "${e}[1m> "; $bold = '1;'
     } else { $mark = '  '; $bold = '' }
-    $out.Write("${e}[${bold}${color}m${mark}[$($i + 1)] ${e}]8;;$($it.uri)${e}\$($it.name)${e}]8;;${e}\${e}[0m`r`n")
+    $uri  = Get-Printable ([string]$it.uri)
+    $name = Get-Printable ([string]$it.name)
+    $out.Write("${e}[${bold}${color}m${mark}[$($i + 1)] ${e}]8;;${uri}${e}\${name}${e}]8;;${e}\${e}[0m`r`n")
     $used += $need
     $row = $capRow + 1
     $shown = $i
   }
-  # Footer, 4 rows, kept within 29 columns for the default pane. Key labels are light grey,
-  # descriptions dark grey (incl. the [N] after open/delete), the selected number green (pasted) or blue (agent):
+  # Footer, 4 rows, kept within 29 columns (the default 20% pane). Key labels are light grey,
+  # descriptions dark grey (incl. the [N] after open/delete). The selected number in row 1
+  # has the selected caption's colour: bright green (pasted) or bright cyan (shown by Claude).
   #   13-15 of 26 | selected: [14]
   #   up down PgUp PgDn Home End
   #   1-9 open | Enter open [14]
@@ -316,8 +359,11 @@ try {
     }
 
     # Keys. The mouse wheel arrives as Up/Down (mode 1007). Ctrl+C ends the script.
+    # Several keys can arrive in one tick (fast wheel, held key): the selection is clamped
+    # before each one, so Enter or Del never act on an index outside the list.
     while ([Console]::KeyAvailable) {
       $k = [Console]::ReadKey($true)
+      Limit-Selection
       switch ($k.Key) {
         'DownArrow' { $sel++ }
         'UpArrow'   { $sel-- }
@@ -334,6 +380,7 @@ try {
           elseif ($c -match '^[1-9]$') { Open-Item ([int]$c - 1) }
         }
       }
+      Limit-Selection
       $dirty = $true
     }
 

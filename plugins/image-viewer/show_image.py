@@ -7,18 +7,19 @@ data straight to the terminal.
 
 Usage:
     python show_image.py <image> [--source user|agent] [--name TEXT]   add an image as #1
-    python show_image.py --open                          open the pane with the current stack
-    python show_image.py --close                         close the pane
-    python show_image.py --clear                         empty the stack
-    python show_image.py --selected                      print the image selected in the pane
-    python show_image.py --remove <image>                remove one image from the pane (not the original file)
-    python show_image.py --list                          print every image in the pane, #1 = newest
+    python show_image.py --open            open the pane with the current stack
+    python show_image.py --close           close the pane
+    python show_image.py --clear           empty the stack
+    python show_image.py --list            print every image in the pane, #1 = newest
+    python show_image.py --selected        print the image selected in the pane
+    python show_image.py --remove <image>  take one image out of the pane (the file stays)
 
 Behaviour:
     * Up to MAX_ITEMS (100) images, newest on top as #1; the oldest falls off when a new
-      one is added. Only the top OPEN_KEYS images get a number key in the pane; the rest
-      are reached by scrolling.
+      one is added. In the pane, keys 1-9 open the top nine; Enter opens the selection.
     * Adding an image that is already in the stack moves it to the top.
+    * The original image files are only ever read. The script deletes nothing but its own
+      Sixel copies (img_<n>.six) inside this pane's state folder.
     * One pane at most: if the viewer is running it is updated, otherwise a
       new split pane opens next to the current one and focus returns to it.
     * Images are shrunk to fit the pane's real width, so nothing is cut off.
@@ -83,8 +84,7 @@ CLOSE_FLAG = STATE / "close.flag"    # asks the viewer to exit
 SELECTED = STATE / "selected.json"   # the image selected in the pane, written by the viewer
 LOCK = STATE / "lock"
 
-MAX_ITEMS = 100                                  # the oldest image falls off beyond this
-OPEN_KEYS = 9                                    # informational: keys 1-9 open the top nine
+MAX_ITEMS = 100                      # the oldest image falls off beyond this
 MAX_FILE_BYTES = 50 * 1024 * 1024    # refuse larger files outright
 HEARTBEAT_MAX_AGE = 5.0              # seconds; older means the viewer is gone
 LAUNCH_GRACE = 15.0                  # seconds a starting pane counts as alive
@@ -115,6 +115,24 @@ def remove_quietly(path: str | Path) -> None:
     try:
         os.remove(path)
     except OSError:
+        pass
+
+
+_SIX_NAME = re.compile(r"img_\d+\.six")
+
+
+def remove_six(path: object) -> None:
+    """Delete one of this pane's Sixel copies.
+
+    The path comes from items.json. It is only trusted if it names an img_<n>.six file
+    directly inside this pane's state folder, so a damaged or edited items.json can never
+    make the script delete anything else (least of all the user's original images).
+    """
+    try:
+        p = Path(str(path))
+        if _SIX_NAME.fullmatch(p.name) and os.path.normcase(str(p.parent.resolve())) == os.path.normcase(str(STATE.resolve())):
+            remove_quietly(p)
+    except (OSError, ValueError):
         pass
 
 
@@ -339,6 +357,12 @@ def not_started_error(what: str) -> ShowImageError:
 # --- commands ---------------------------------------------------------------------
 
 def cmd_add(a: argparse.Namespace) -> str:
+    """Add an image as #1: decode and shrink it, encode it as Sixel, update the stack.
+
+    Order matters: the file is decoded before anything else, so a bad file is reported
+    without opening a pane; the pane is started (or found) under the lock, so its width is
+    known before encoding; and items.json is replaced last, which makes the viewer redraw.
+    """
     path = Path(a.image).expanduser()
     try:
         path = path.resolve(strict=True)
@@ -362,7 +386,7 @@ def cmd_add(a: argparse.Namespace) -> str:
         items = []
         for it in load_items():                    # same file again: move it to the top
             if os.path.normcase(str(it.get("src", ""))) == key:
-                remove_quietly(it["six"])
+                remove_six(it["six"])
             else:
                 items.append(it)
         items.insert(0, {
@@ -375,7 +399,7 @@ def cmd_add(a: argparse.Namespace) -> str:
             "added": time.time(),
         })
         for old in items[MAX_ITEMS:]:              # the oldest falls off
-            remove_quietly(old["six"])
+            remove_six(old["six"])
         items = items[:MAX_ITEMS]
         save_items(items)
         prune(items)
@@ -386,6 +410,7 @@ def cmd_add(a: argparse.Namespace) -> str:
 
 
 def cmd_open(a: argparse.Namespace) -> str:
+    """Open the pane (if it is not running) with the images already in the stack."""
     with state_lock():
         status, ready = ensure_pane(a.size, a.window)
         count = len(load_items())
@@ -395,6 +420,7 @@ def cmd_open(a: argparse.Namespace) -> str:
 
 
 def cmd_close(_: argparse.Namespace) -> str:
+    """Ask the viewer to exit by creating close.flag; the stack is kept for next time."""
     # A viewer that is still starting picks the flag up as soon as its main loop runs.
     with state_lock():
         if pane_alive():
@@ -405,9 +431,10 @@ def cmd_close(_: argparse.Namespace) -> str:
 
 
 def cmd_clear(_: argparse.Namespace) -> str:
+    """Empty the stack and delete its Sixel copies; an open pane shows "No images yet"."""
     with state_lock():
         for it in load_items():
-            remove_quietly(it["six"])
+            remove_six(it["six"])
         save_items([])
         prune([])
     return "cleared the image stack"
@@ -430,14 +457,18 @@ def cmd_selected(_: argparse.Namespace) -> str:
 
 
 def cmd_remove(a: argparse.Namespace) -> str:
-    """Take one image out of the stack and delete its Sixel copy. The original file is never touched."""
+    """Take one image out of the stack (Del in the pane) and delete its Sixel copy.
+
+    The image is matched by its original path, the same key cmd_add uses. The original file
+    is never touched: only the pane's own copy goes.
+    """
     key = os.path.normcase(os.path.abspath(a.image))
     removed = 0
     with state_lock():
         kept = []
         for it in load_items():
             if os.path.normcase(os.path.abspath(str(it.get("src", "")))) == key:
-                remove_quietly(it["six"])
+                remove_six(it["six"])
                 removed += 1
             else:
                 kept.append(it)
@@ -463,8 +494,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--close", action="store_true", help="close the pane")
     group.add_argument("--clear", action="store_true", help="remove all images from the stack")
     group.add_argument("--selected", action="store_true", help="print the image currently selected in the pane")
-    ap.add_argument("--remove", action="store_true", help="with an image path: remove it from the pane (the file stays)")
     group.add_argument("--list", action="store_true", help="print every image in the pane, #1 = newest")
+    # --remove takes the image path as the positional argument, so it is not in the group.
+    ap.add_argument("--remove", action="store_true", help="with an image path: remove it from the pane (the file stays)")
     ap.add_argument("--name", default=None, help="caption to show instead of the file name")
     ap.add_argument("--source", choices=("user", "agent"), default="agent",
                     help="who added it, shown by the colour of its caption: user (green: a pasted image) or agent (blue: shown by Claude)")
@@ -487,6 +519,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str]) -> int:
+    """Run one command and print one line; errors become one line on stderr and exit code 1."""
     a = parse_args(argv)
     try:
         STATE.mkdir(parents=True, exist_ok=True)

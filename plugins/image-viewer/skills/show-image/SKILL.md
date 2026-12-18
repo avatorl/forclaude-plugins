@@ -7,9 +7,10 @@ allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/show_image.py":*)
 # Show images in the side pane
 
 Claude Code cannot display images in the chat. This plugin shows them in a narrow
-Windows Terminal pane next to Claude: up to 100 images, newest on top as #1 (the oldest drops off) (keys 1-9 open the top nine). The colour of
-each image's caption (`[#] name`) shows how it got there: green for images the user
-pasted (added by the plugin's hook), blue for every image Claude shows.
+Windows Terminal pane next to Claude: up to 100 images, newest on top as #1 (the oldest
+drops off). The colour of each image's caption (`[#] name`) shows how it got there: green
+for images the user pasted (added by the plugin's hook), blue for every image Claude shows.
+The user can select an image in the pane (a bold `>` and a brighter caption).
 
 ## Decide whether to show an image
 
@@ -42,6 +43,7 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 | Remove all images | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --clear` |
 | Find out which image the user has selected in the pane | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --selected` |
 | List the images in the pane (#1 = newest) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --list` |
+| Take one image out of the pane, only when the user asks (the file itself stays) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --remove "<path>"` |
 
 - Always use `--source agent`, also when the user asked to see a file. `--source user`
   (green) is only for pasted images; the hook adds those.
@@ -92,4 +94,5 @@ gives the pasted file's path, show it with `--source user`, since the user paste
 
 Up/Down or mouse wheel: move the selection. PgDn / PgUp or Space / B: move it three. Home / End: first / last.
 Enter: open the selected image. 1-9: open that image (the top nine) in the default image viewer. Ctrl+Click a name: open the file.
+Del: remove the selected image from the pane (the original file stays).
 Ctrl+C in the pane, or asking Claude: close the pane.
