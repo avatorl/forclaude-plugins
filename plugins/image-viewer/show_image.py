@@ -13,6 +13,7 @@ Usage:
     python show_image.py --list            print every image in the pane, #1 = newest
     python show_image.py --selected        print the image selected in the pane
     python show_image.py --view [N]        open the selected image (or #N) in the default viewer
+    python show_image.py --footer on|off   show or hide the footer's key-hint rows (option)
     python show_image.py --remove <image>  take one image out of the pane (the file stays)
 
 Behaviour:
@@ -516,6 +517,24 @@ def cmd_view(a: argparse.Namespace) -> str:
     return f"opened #{number} {path.name} in the default image viewer ({path})"
 
 
+HINTS_OFF = ROOT / "hints.off"       # option: present = the footer's key-hint rows are hidden
+
+
+def cmd_footer(a: argparse.Namespace) -> str:
+    """Show or hide the key-hint rows of the pane's footer (a shared option, all panes).
+
+    The first footer row (visible images and the selected one) always stays. The viewer
+    checks hints.off on every tick, so a running pane changes at once, no restart needed.
+    """
+    if a.footer == "off":
+        ROOT.mkdir(parents=True, exist_ok=True)
+        HINTS_OFF.write_text("", encoding="ascii")
+    elif a.footer == "on":
+        remove_quietly(HINTS_OFF)
+    state = "hidden" if HINTS_OFF.exists() else "shown"
+    return f"footer key hints are {state} (the status row always stays)"
+
+
 def cmd_list(_: argparse.Namespace) -> str:
     """List the pane's images (#1 is the newest) with their full paths."""
     items = load_items()
@@ -535,6 +554,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--list", action="store_true", help="print every image in the pane, #1 = newest")
     group.add_argument("--view", nargs="?", const="selected", metavar="N",
                        help="open image #N (default: the selected image) in the default image viewer")
+    group.add_argument("--footer", nargs="?", const="status", choices=("on", "off", "status"), metavar="on|off",
+                       help="show or hide the footer's key-hint rows (no value: print the current state)")
     # --remove takes the image path as the positional argument, so it is not in the group.
     ap.add_argument("--remove", action="store_true", help="with an image path: remove it from the pane (the file stays)")
     ap.add_argument("--name", default=None, help="caption to show instead of the file name")
@@ -547,11 +568,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     a = ap.parse_args(argv)
     if a.remove and not a.image:
         ap.error("--remove needs an image path")
-    action = a.open or a.close or a.clear or a.selected or a.list or a.view is not None
+    action = (a.open or a.close or a.clear or a.selected or a.list
+              or a.view is not None or a.footer is not None)
     if a.remove and action:
         ap.error("--remove cannot be combined with other actions")
     if bool(a.image) == action:
-        ap.error("give either an image path or one of --open / --close / --clear / --list / --selected / --view")
+        ap.error("give either an image path or one of --open / --close / --clear / --list / "
+                 "--selected / --view / --footer")
     if not 16 <= a.max_width <= 2000 or not 16 <= a.max_height <= 2000:
         ap.error("--max-width and --max-height must be between 16 and 2000")
     if not 0.05 <= a.size <= 0.9:
@@ -576,6 +599,8 @@ def main(argv: list[str]) -> int:
             msg = cmd_selected(a)
         elif a.view is not None:
             msg = cmd_view(a)
+        elif a.footer is not None:
+            msg = cmd_footer(a)
         elif a.open:
             msg = cmd_open(a)
         else:

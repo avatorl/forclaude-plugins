@@ -24,6 +24,8 @@
   Optional settings in ConfigDir (shared by all panes):
     cellh.txt     text row height in pixels, if the automatic guess is off
     focusback.off do not return focus to the terminal after opening an image
+    hints.off     hide the three key-hint rows of the footer (the status row stays);
+                  created and removed by "show_image.py --footer off|on"
 
   Safety: the viewer only draws img_<n>.six files from its own StateDir, strips control
   characters from names and links before printing them, hands only image files to Windows
@@ -51,8 +53,16 @@ $launching  = Join-Path $StateDir 'launching'
 $closeFlag  = Join-Path $StateDir 'close.flag'
 $selectedPath = Join-Path $StateDir 'selected.json'
 $imageExts  = @('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff', '.ico')
-$footerRows = 6        # rows kept free below the images: two blank lines + four footer lines
+$hintsOffPath = Join-Path $ConfigDir 'hints.off'   # option: hide the key-hint rows of the footer
 $stateFull  = [IO.Path]::GetFullPath($StateDir).TrimEnd('\') + '\'
+
+function Test-HintsOff { return (Test-Path -LiteralPath $hintsOffPath) }
+
+function Get-FooterRows {
+  # Rows kept free below the images: two blank lines + the status row, plus the three
+  # key-hint rows unless the user switched them off ("show_image.py --footer off").
+  if (Test-HintsOff) { return 3 } else { return 6 }
+}
 
 function Get-Printable([string]$text) {
   # items.json is our own file, but never let it put control characters (escape sequences)
@@ -238,7 +248,7 @@ function Get-Layout([object]$it) {
 function Get-LastShown([int]$from) {
   # Index of the last image that fits when drawing starts at $from (at least $from itself).
   $rows = [Console]::WindowHeight
-  $used = $footerRows
+  $used = Get-FooterRows
   $last = $from
   for ($i = $from; $i -lt $script:items.Count; $i++) {
     $need = (Get-Layout $script:items[$i])[0] + 1
@@ -261,7 +271,8 @@ function Draw {
   if ($script:top -lt 0) { $script:top = 0 }
   Clear-Host
   $rows  = [Console]::WindowHeight
-  $used  = $footerRows            # rows taken so far: the footer's are reserved up front
+  $hintsOff = Test-HintsOff
+  $used  = Get-FooterRows         # rows taken so far: the footer's are reserved up front
   $shown = $script:top - 1
   $out   = [Console]::Out
   $row   = 1                      # screen row (1-based) where the next image starts
@@ -317,10 +328,12 @@ function Draw {
     $label = 'selected: '
     $plainText = "$($script:top + 1)-$($shown + 1) of $n | ${label}[$($script:sel + 1)]"
     if ($plainText.Length -gt [Console]::WindowWidth) { $label = '' }     # three-digit numbers: drop the word
-    $out.Write("${dim}$($script:top + 1)-$($shown + 1) of $n | ${label}${e}[${selColor}m[$($script:sel + 1)]${off}`r`n")
+    $out.Write("${dim}$($script:top + 1)-$($shown + 1) of $n | ${label}${e}[${selColor}m[$($script:sel + 1)]${off}")
   } else {
-    $out.Write("${dim}0 of 0${off}`r`n")
+    $out.Write("${dim}0 of 0${off}")
   }
+  if ($hintsOff) { return }          # option "hints off": only the status row above stays
+  $out.Write("`r`n")
   $out.Write("${key}$arrows PgUp PgDn Home End${off}`r`n")
   if ($n -gt 0) { $openSel = " [$($script:sel + 1)]" } else { $openSel = '' }
   $out.Write("${key}1-9${dim} open | ${key}Enter${dim} open${openSel}${off}`r`n")
@@ -334,6 +347,7 @@ $sel       = 0
 $keepSel   = $false
 $lastStamp = $null
 $lastSize  = ''
+$lastHintsOff = Test-HintsOff
 $dirty     = $true
 $beat      = [Diagnostics.Stopwatch]::StartNew()
 
@@ -387,6 +401,10 @@ try {
     # Pane resized: redraw, and tell show_image.py the new width.
     $sizeNow = "$([Console]::WindowWidth)x$([Console]::WindowHeight)"
     if ($sizeNow -ne $lastSize) { $lastSize = $sizeNow; Write-Geometry; $dirty = $true }
+
+    # The key-hint option can change while the pane runs ("show_image.py --footer on|off").
+    $hintsNow = Test-HintsOff
+    if ($hintsNow -ne $lastHintsOff) { $lastHintsOff = $hintsNow; $dirty = $true }
 
     if ($dirty) { $dirty = $false; Draw; Write-Selection }
     Start-Sleep -Milliseconds 150

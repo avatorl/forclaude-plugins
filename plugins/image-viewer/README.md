@@ -73,6 +73,11 @@ The footer at the bottom of the pane is a reminder of these keys:
 Del delete [14] | ^C close
 ```
 
+**Don't need the reminder?** Ask Claude: "hide the keyboard shortcuts in the image pane"
+(and "show them again" to bring them back). Only the first row stays, the one that tells
+you which images are on screen and which one is selected. The change is instant and applies
+to all your panes.
+
 **Tip:** to scroll with the mouse wheel and then press a key without clicking first, turn
 on *focus follows mouse* in Windows Terminal: add `"focusFollowMouse": true` to its
 `settings.json` (Settings → Open JSON file).
@@ -147,7 +152,21 @@ which Windows Terminal supports from version 1.22.
 Per-pane state in `%TEMP%\claude-show-image\<WT_SESSION>\`: `items.json`, `img_*.six`,
 `selected.json`, `heartbeat`, `geometry`, `launching`, `close.flag`, `lock`. Stacks of
 panes unused for 3 days are deleted automatically. Shared files in
-`%TEMP%\claude-show-image\`: `hook.log`, and the optional `cellh.txt` and `focusback.off`.
+`%TEMP%\claude-show-image\`: `hook.log`, and the optional `cellh.txt`, `focusback.off` and
+`hints.off`.
+
+### Options
+
+Options are small flag files in the shared folder `%TEMP%\claude-show-image\`, read by every
+pane, so they apply to all of them and take effect in running panes without a restart.
+
+| Option | How to change it | Effect |
+|---|---|---|
+| Footer key hints | ask Claude, or `show_image.py --footer on\|off` (creates or removes `hints.off`) | Off hides the three key-hint rows; the status row stays and the images get the freed rows |
+| Return focus to the terminal | create or delete `focusback.off` | Off: after an image opens, focus stays on the image viewer |
+| Text row height in pixels | write a number to `cellh.txt` | Fixes overlapping images or gaps when the automatic size is wrong |
+
+Windows or a cleanup tool may empty `%TEMP%`; options then go back to their defaults.
 
 ### Command line
 
@@ -157,6 +176,7 @@ python show_image.py --open | --close | --clear
 python show_image.py --list                   every image, #1 = newest, with full paths
 python show_image.py --selected               the image selected in the pane
 python show_image.py --view [N]               open the selected image (or #N) in the default viewer
+python show_image.py --footer on|off          show or hide the footer's key-hint rows
 python show_image.py --remove <image>         take one image out of the pane (file stays)
 options: --size 0.2  --max-width 400  --max-height 140  --window
 ```

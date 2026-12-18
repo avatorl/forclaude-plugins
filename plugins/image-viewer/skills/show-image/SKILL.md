@@ -1,6 +1,6 @@
 ---
 name: show-image
-description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane. Also use when the prompt refers to the pane's images by position: "the selected image", "the highlighted image", "the image in the pane", "the most recent / latest / newest image" (in the pane), including asking to open one of them full size or remove it from the pane. Do not use for other uses of "this" or "that one". Pasted images are shown automatically, so not for those.
+description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane. Also use when the prompt refers to the pane's images by position: "the selected image", "the highlighted image", "the image in the pane", "the most recent / latest / newest image" (in the pane), including asking to open one of them full size or remove it from the pane. Also use when the user wants to show or hide the key hints / keyboard shortcuts in the pane's footer. Do not use for other uses of "this" or "that one". Pasted images are shown automatically, so not for those.
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/show_image.py":*)
 ---
 
@@ -45,6 +45,8 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 | List the images in the pane (#1 = newest) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --list` |
 | Open the selected image full size in the user's default image viewer (like Enter in the pane) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --view` |
 | Open image #N full size | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --view N` |
+| Hide the key hints in the pane's footer (the status row stays) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --footer off` |
+| Show the key hints in the pane's footer again | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --footer on` |
 | Take one image out of the pane, only when the user asks (the file itself stays) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --remove "<path>"` |
 
 - Always use `--source agent`, also when the user asked to see a file. `--source user`
@@ -74,6 +76,15 @@ and do nothing if the prompt is not about an image in the pane: it costs nothing
 `--selected` and `--list` print the number, name and full path; `--view` opens the image
 for the user to look at (you do not see it). Only open an image when the user asks to. Read the file with the Read tool if you need to
 look at it. Never guess the image from memory or assume it is #1.
+
+## Footer options
+
+The pane's footer has a status row (which images are visible, and the selected one) and
+three rows of key hints (arrows and paging, open, delete and close). The status row always
+stays. When the user asks to hide or remove the keyboard shortcuts / key hints / help from
+the footer, run `--footer off`; to bring them back, run `--footer on`. It is a setting for
+all of the user's panes, it takes effect in the open pane at once, and it is kept until
+changed. `--footer` with no value prints the current state.
 
 ## After showing
 
