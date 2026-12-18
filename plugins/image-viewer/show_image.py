@@ -12,6 +12,7 @@ Usage:
     python show_image.py --clear           empty the stack
     python show_image.py --list            print every image in the pane, #1 = newest
     python show_image.py --selected        print the image selected in the pane
+    python show_image.py --view [N]        open the selected image (or #N) in the default viewer
     python show_image.py --remove <image>  take one image out of the pane (the file stays)
 
 Behaviour:
@@ -478,6 +479,43 @@ def cmd_remove(a: argparse.Namespace) -> str:
     return f"removed {removed} image from the pane" if removed else "that image is not in the pane"
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico"}
+
+
+def cmd_view(a: argparse.Namespace) -> str:
+    """Open a pane image full size in Windows' default image viewer, like Enter in the pane.
+
+    "--view" (or "--view selected") opens the image selected in the pane; "--view N" opens
+    image #N. Same rule as the pane: only an existing file with an image extension is handed
+    to Windows, so this can never start a program or open a document.
+    """
+    items = load_items()
+    if a.view == "selected":
+        cmd_selected(a)       # raises unless the pane runs and the selection is still in the stack
+        sel = json.loads(SELECTED.read_text(encoding="utf-8"))
+        src = str(sel["src"])
+        number = next(i for i, it in enumerate(items, 1)
+                      if os.path.normcase(str(it.get("src", ""))) == os.path.normcase(src))
+    else:
+        try:
+            number = int(a.view)
+        except ValueError:
+            raise ShowImageError(f"--view takes 'selected' or an image number, not {a.view!r}") from None
+        if not 1 <= number <= len(items):
+            raise ShowImageError(f"there is no image #{number} in the pane ({len(items)} images)")
+        src = str(items[number - 1].get("src", ""))
+    path = Path(src)
+    if path.suffix.lower() not in IMAGE_EXTS:
+        raise ShowImageError(f"#{number} is not an image file: {path.name}")
+    if not path.is_file():
+        raise ShowImageError(f"#{number} no longer exists on disk: {path}")
+    try:
+        os.startfile(str(path))                    # the user's default image viewer
+    except OSError as exc:
+        raise ShowImageError(f"could not open {path.name}: {exc.strerror}") from None
+    return f"opened #{number} {path.name} in the default image viewer ({path})"
+
+
 def cmd_list(_: argparse.Namespace) -> str:
     """List the pane's images (#1 is the newest) with their full paths."""
     items = load_items()
@@ -495,6 +533,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--clear", action="store_true", help="remove all images from the stack")
     group.add_argument("--selected", action="store_true", help="print the image currently selected in the pane")
     group.add_argument("--list", action="store_true", help="print every image in the pane, #1 = newest")
+    group.add_argument("--view", nargs="?", const="selected", metavar="N",
+                       help="open image #N (default: the selected image) in the default image viewer")
     # --remove takes the image path as the positional argument, so it is not in the group.
     ap.add_argument("--remove", action="store_true", help="with an image path: remove it from the pane (the file stays)")
     ap.add_argument("--name", default=None, help="caption to show instead of the file name")
@@ -507,10 +547,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     a = ap.parse_args(argv)
     if a.remove and not a.image:
         ap.error("--remove needs an image path")
-    if a.remove and (a.open or a.close or a.clear or a.selected or a.list):
+    action = a.open or a.close or a.clear or a.selected or a.list or a.view is not None
+    if a.remove and action:
         ap.error("--remove cannot be combined with other actions")
-    if bool(a.image) == (a.open or a.close or a.clear or a.selected or a.list):
-        ap.error("give either an image path or one of --open / --close / --clear / --selected / --list")
+    if bool(a.image) == action:
+        ap.error("give either an image path or one of --open / --close / --clear / --list / --selected / --view")
     if not 16 <= a.max_width <= 2000 or not 16 <= a.max_height <= 2000:
         ap.error("--max-width and --max-height must be between 16 and 2000")
     if not 0.05 <= a.size <= 0.9:
@@ -533,6 +574,8 @@ def main(argv: list[str]) -> int:
             msg = cmd_remove(a)
         elif a.selected:
             msg = cmd_selected(a)
+        elif a.view is not None:
+            msg = cmd_view(a)
         elif a.open:
             msg = cmd_open(a)
         else:

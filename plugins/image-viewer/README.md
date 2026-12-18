@@ -46,6 +46,8 @@ Just paste images and talk to Claude as usual. You can also say:
 
 - "show me `C:\pics\photo.jpg`"
 - "what's in the selected image?", "describe the latest image"
+- "open the selected image", "open image 3" (full size, in your default image viewer)
+- "remove the selected image from the pane"
 - "close the image pane", "open the image pane", "clear the images"
 
 In the pane, one image is always **selected**: it has a bold `>` before its name and a
@@ -154,6 +156,7 @@ python show_image.py <image> [--source user|agent] [--name TEXT]   add as #1
 python show_image.py --open | --close | --clear
 python show_image.py --list                   every image, #1 = newest, with full paths
 python show_image.py --selected               the image selected in the pane
+python show_image.py --view [N]               open the selected image (or #N) in the default viewer
 python show_image.py --remove <image>         take one image out of the pane (file stays)
 options: --size 0.2  --max-width 400  --max-height 140  --window
 ```
@@ -171,7 +174,8 @@ Exit code 0 on success, 1 on error (one line on stderr), 2 on bad arguments.
   names and links. Links are percent-encoded `file://` URIs.
 - The viewer only draws Sixel files from its own state folder, so nothing else can be
   written to the terminal through it.
-- Enter and 1–9 only hand files with an image extension to Windows' default handler.
+- Enter, 1–9 and `--view` only hand existing files with an image extension to Windows'
+  default handler, so they can never start a program or open a document.
 - The viewer is a static script that takes its folders as parameters; no code is generated
   at run time. It runs with `-ExecutionPolicy Bypass` for that one process only.
 - The hook prints nothing, always exits 0, and logs file names (never prompt text) to

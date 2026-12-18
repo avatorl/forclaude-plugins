@@ -1,6 +1,6 @@
 ---
 name: show-image
-description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane. Also use when the prompt refers to the pane's images by position: "the selected image", "the highlighted image", "the image in the pane", "the most recent / latest / newest image" (in the pane). Do not use for other uses of "this" or "that one". Pasted images are shown automatically, so not for those.
+description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane. Also use when the prompt refers to the pane's images by position: "the selected image", "the highlighted image", "the image in the pane", "the most recent / latest / newest image" (in the pane), including asking to open one of them full size or remove it from the pane. Do not use for other uses of "this" or "that one". Pasted images are shown automatically, so not for those.
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/show_image.py":*)
 ---
 
@@ -43,6 +43,8 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 | Remove all images | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --clear` |
 | Find out which image the user has selected in the pane | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --selected` |
 | List the images in the pane (#1 = newest) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --list` |
+| Open the selected image full size in the user's default image viewer (like Enter in the pane) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --view` |
+| Open image #N full size | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --view N` |
 | Take one image out of the pane, only when the user asks (the file itself stays) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --remove "<path>"` |
 
 - Always use `--source agent`, also when the user asked to see a file. `--source user`
@@ -66,8 +68,11 @@ and do nothing if the prompt is not about an image in the pane: it costs nothing
 | selected / highlighted image, "the one I picked" | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --selected` | The image marked with a bold `>` in the pane. The user moves it with the arrow keys or mouse wheel, so it is NOT always #1. Ask again each time. |
 | most recent / latest / newest image | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --list` | #1 is the newest image: use the first line. |
 | an image by number ("image 3") | `--list` | Use the line with that number. |
+| "open the selected image", "open it full size" | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --view` | Opens it in the default image viewer, exactly like Enter in the pane. |
+| "open image 3" | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --view 3` | Opens #3 the same way. |
 
-Both print the number, name and full path. Read the file with the Read tool if you need to
+`--selected` and `--list` print the number, name and full path; `--view` opens the image
+for the user to look at (you do not see it). Only open an image when the user asks to. Read the file with the Read tool if you need to
 look at it. Never guess the image from memory or assume it is #1.
 
 ## After showing
