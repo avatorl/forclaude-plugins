@@ -1,14 +1,93 @@
 # forclaude-plugins
 
-Claude Code plugins by avatorl (Windows). One marketplace, named `avatorl`.
+Small plugins that make [Claude Code](https://claude.com/claude-code) nicer to use on Windows, by avatorl.
+
+This is one marketplace, named `avatorl`. Add it once, then install whichever plugins you want:
 
 ```
 /plugin marketplace add avatorl/forclaude-plugins
 ```
 
-| Plugin | Install | What it does |
-|---|---|---|
-| [image-viewer](plugins/image-viewer) | `/plugin install image-viewer@avatorl` | Shows pasted images and images Claude wants you to review in a Windows Terminal side pane (Sixel). |
-| [status-line](plugins/status-line) | `/plugin install status-line@avatorl` | Multi-line PowerShell status line: context bar, tokens, cost, Git state, rate limits. |
+Both plugins are for Windows. Each has its own README with the full details and an MIT license.
 
-Each plugin has its own README and MIT license.
+---
+
+## image-viewer
+
+**See the images Claude is working with, right next to your chat.**
+
+![image-viewer: a side pane in Windows Terminal showing three photos beside the Claude Code conversation](plugins/image-viewer/docs/screenshot.png)
+
+Claude Code can read images, but it can't show them to you in the terminal. This plugin adds a narrow pane to Windows Terminal where the images appear, beside your conversation.
+
+- **Paste an image** into Claude Code and it shows up in the pane.
+- **Claude shows you its work** when it wants your opinion: a chart it made, a page it rendered, a picture it edited.
+- **Ask to see any file**: "show me `screenshot.png`".
+- **Point at an image** and ask about it: select it in the pane, then ask about "the selected image".
+
+Each image has a number and a name under it, like `[1] photo.png`. The colour tells you where it came from: **green** for images you pasted, **blue** for images Claude showed you. The pane keeps the last 100 images, newest on top. Your typing stays in Claude's pane.
+
+**Why you might want it:** you're asking Claude to design, chart or edit something visual, and you'd rather look at the result than describe it in words.
+
+**Requirements**
+- Windows 10 or 11
+- [Windows Terminal](https://aka.ms/terminal) 1.22 or newer (it needs to draw images)
+- Python 3.10 or newer, run as `python`, with the Pillow library: `pip install pillow`
+
+**Install**
+
+```
+/plugin install image-viewer@avatorl
+```
+
+Then restart Claude Code, or run `/reload-plugins`.
+
+Nothing leaves your computer. The plugin has no network access and sends no telemetry.
+
+[Full details and keyboard shortcuts →](plugins/image-viewer)
+
+---
+
+## status-line
+
+**A status bar at the bottom of Claude Code that tells you what's going on at a glance.**
+
+![status-line: a multi-line status bar in Windows Terminal showing the model, context bar, tokens, cost, Git state and usage limits](plugins/status-line/assets/statusline.png)
+
+It replaces the plain status line with four rows:
+
+1. **The model and this session**: which model and effort level you're using, how full the conversation's context is, tokens used, how long you've waited, and the estimated cost.
+2. **Where you are**: the folder, the session name, and how many lines were added and removed.
+3. **Git**: the repository, whether it's in step with GitHub, the branch, and changed files.
+4. **Your usage limits**: your 5-hour and weekly limits, drawn as a calendar, with a colour that shows whether you're using them faster than an even pace (green is fine, red means you may hit the limit early).
+
+**Why you might want it:** you want to know how much context is left, what a session costs, and whether you're close to a usage limit, without typing a command to check.
+
+**Requirements**
+- Windows
+- [PowerShell 7](https://aka.ms/powershell)
+- Claude Code
+
+**Install**
+
+```
+/plugin install status-line@avatorl
+/status-line:install
+```
+
+The status line appears on the next refresh. Plugin updates reach it automatically at the start of each session.
+
+You can choose what it shows by creating `~/.claude/claude-status-line.json`. For example, to show your plan name and exact reset times:
+
+```json
+{
+  "ShowPlanName": true,
+  "ShowResetTime": true
+}
+```
+
+[Full details, all settings and how to uninstall →](plugins/status-line)
+
+---
+
+Each plugin is MIT licensed. Feedback and issues are welcome on the [GitHub repository](https://github.com/avatorl/forclaude-plugins).
