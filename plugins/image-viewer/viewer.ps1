@@ -5,10 +5,11 @@
   writes to <StateDir>\items.json as Sixel graphics, newest on top, and redraws
   whenever that file changes.
 
-  Keys:  Up/Down or mouse wheel  scroll one image
-         PgDn / PgUp, Space / B  scroll three images down / up
+  Keys:  Up/Down or mouse wheel  move the selection (marked ">") one image
+         PgDn / PgUp, Space / B  move the selection three images down / up
          Home / End              first / last image
-         1-9                     open that image in the default image viewer
+         Enter                   open the selected image in the default image viewer
+         1-9                     open image 1-9 (the top nine) in the default image viewer
          Ctrl+C                  close the pane
 
   Files in StateDir (one folder per Claude Code terminal pane):
@@ -157,11 +158,38 @@ function Read-Items {
   } catch { return $false }
 }
 
+function Get-Layout([object]$it) {
+  # Rows an image takes, and the blank bands pushed above it so it sits right above its caption.
+  $h = [int]$it.h
+  $imgRows = [Math]::Ceiling($h / $cellH)
+  $pad = [Math]::Floor(($imgRows * $cellH - $h) / 6)
+  if ($pad -lt 1) { $imgRows++; $pad = [Math]::Floor(($imgRows * $cellH - $h) / 6) }
+  return @($imgRows, $pad)
+}
+
+function Get-LastShown([int]$from) {
+  # Index of the last image that fits when drawing starts at $from (at least $from itself).
+  $rows = [Console]::WindowHeight
+  $used = 3
+  $last = $from
+  for ($i = $from; $i -lt $script:items.Count; $i++) {
+    $need = (Get-Layout $script:items[$i])[0] + 1
+    if (($used + $need) -gt $rows -and $i -gt $from) { break }
+    $used += $need
+    $last = $i
+  }
+  return $last
+}
+
 function Draw {
   # Images from $top down, as many as fit above the two footer lines (at least one).
+  # The selected image ($sel) is always kept in view; its caption is marked with ">".
   $list = $script:items
   $n = $list.Count
-  if ($script:top -gt $n - 1) { $script:top = [Math]::Max(0, $n - 1) }
+  if ($script:sel -gt $n - 1) { $script:sel = $n - 1 }
+  if ($script:sel -lt 0) { $script:sel = 0 }
+  if ($script:top -gt $script:sel) { $script:top = $script:sel }
+  while ($script:top -lt $script:sel -and (Get-LastShown $script:top) -lt $script:sel) { $script:top++ }
   if ($script:top -lt 0) { $script:top = 0 }
   Clear-Host
   $rows  = [Console]::WindowHeight
@@ -176,10 +204,9 @@ function Draw {
     # Rows for the image, and blank space above it: the image is pushed down by whole
     # Sixel bands (6 px) so it sits at the bottom of its rows, right above its caption,
     # with at least one band of space between it and the caption above.
-    $h = [int]$it.h
-    $imgRows = [Math]::Ceiling($h / $cellH)
-    $pad = [Math]::Floor(($imgRows * $cellH - $h) / 6)
-    if ($pad -lt 1) { $imgRows++; $pad = [Math]::Floor(($imgRows * $cellH - $h) / 6) }
+    $lay = Get-Layout $it
+    $imgRows = $lay[0]
+    $pad = $lay[1]
     $need = $imgRows + 1                                   # image rows + caption row
     if (($used + $need) -gt $rows -and $i -gt $script:top) { break }
     # A "-" right after the raster attributes moves down one band before any pixels.
@@ -192,23 +219,25 @@ function Draw {
     if ($capRow -le $rows) { $out.Write("${e}[${capRow};1H") } else { $out.Write("`r`n") }
     # Caption "[n] name". Its colour says who added the image: green = pasted by the user,
     # blue = shown by the agent. The name is an OSC 8 hyperlink to the original file,
-    # so Ctrl+Click opens it.
+    # so Ctrl+Click opens it. The selected image gets a bold "> " marker and bold text.
     if ($it.source -eq 'user') { $color = '32' } else { $color = '94' }
-    $out.Write("${e}[${color}m[$($i + 1)] ${e}]8;;$($it.uri)${e}\$($it.name)${e}]8;;${e}\${e}[0m`r`n")
+    if ($i -eq $script:sel) { $mark = "${e}[1m> "; $bold = '1;' } else { $mark = '  '; $bold = '' }
+    $out.Write("${e}[${bold}${color}m${mark}[$($i + 1)] ${e}]8;;$($it.uri)${e}\$($it.name)${e}]8;;${e}\${e}[0m`r`n")
     $used += $need
     $row = $capRow + 1
     $shown = $i
   }
-  # Footer, dark grey, after a blank line: which images are visible, then the keys.
+  # Footer, dark grey, after a blank line: the selection, then the keys.
   $out.Write("`r`n")
-  if ($n -gt 0) { $range = "$($script:top + 1)-$($shown + 1) of $n" } else { $range = '0 of 0' }
-  $out.Write("${e}[90m$range | PgUp PgDn scroll${e}[0m`r`n")
-  $out.Write("${e}[90m1-9 open top nine | Ctrl+C close${e}[0m")
+  if ($n -gt 0) { $range = "$($script:sel + 1) of $n | arrows select" } else { $range = '0 of 0' }
+  $out.Write("${e}[90m$range${e}[0m`r`n")
+  $out.Write("${e}[90mEnter/1-9 open | Ctrl+C close${e}[0m")
 }
 
 # --- main loop ------------------------------------------------------------------------
 
 $top       = 0
+$sel       = 0
 $lastStamp = $null
 $lastSize  = ''
 $dirty     = $true
@@ -232,6 +261,7 @@ try {
     if ($stamp -and $stamp -ne $lastStamp -and (Read-Items)) {
       $lastStamp = $stamp
       $top = 0
+      $sel = 0
       $dirty = $true
     }
 
@@ -239,16 +269,17 @@ try {
     while ([Console]::KeyAvailable) {
       $k = [Console]::ReadKey($true)
       switch ($k.Key) {
-        'DownArrow' { $top++ }
-        'UpArrow'   { $top-- }
-        'PageDown'  { $top += 3 }
-        'PageUp'    { $top -= 3 }
-        'Spacebar'  { $top += 3 }
-        'Home'      { $top = 0 }
-        'End'       { $top = $items.Count - 1 }
+        'DownArrow' { $sel++ }
+        'UpArrow'   { $sel-- }
+        'PageDown'  { $sel += 3 }
+        'PageUp'    { $sel -= 3 }
+        'Spacebar'  { $sel += 3 }
+        'Home'      { $sel = 0 }
+        'End'       { $sel = $items.Count - 1 }
+        'Enter'     { Open-Item $sel }
         default {
           $c = [string]$k.KeyChar
-          if ($c -eq 'b') { $top -= 3 }
+          if ($c -eq 'b') { $sel -= 3 }
           elseif ($c -match '^[1-9]$') { Open-Item ([int]$c - 1) }
         }
       }

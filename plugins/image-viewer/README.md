@@ -47,9 +47,10 @@ In the pane:
 
 | Do this | To |
 |---|---|
-| Mouse wheel, or ↑ ↓ | scroll through the images |
-| PgDn / PgUp, or Space / B | jump three images down / up |
-| Home / End | go to the first / last image |
+| Mouse wheel, or ↑ ↓ | move the selection (the selected image has a bold `>` before its name) |
+| PgDn / PgUp, or Space / B | move the selection three images down / up |
+| Home / End | select the first / last image |
+| Enter | open the selected image full size (works for every image, not just the top nine) |
 | 1–9 | open the top nine images (1 to 9) full size; for older ones, Ctrl+Click the name |
 | Ctrl+Click a name | open that image full size |
 | Ctrl+C | close the pane (or ask Claude to close it) |
