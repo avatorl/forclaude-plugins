@@ -256,13 +256,13 @@ function Draw {
     $shown = $i
   }
   # Footer, 4 rows, kept within 29 columns for the default pane. Key labels are light grey,
-  # descriptions dark grey, the word "delete" red, the selected number green (pasted) or blue (agent):
+  # descriptions dark grey (incl. the [N] after open/delete), the selected number green (pasted) or blue (agent):
   #   13-15 of 26 | selected: [14]
   #   up down PgUp PgDn Home End
   #   1-9 open | Enter open [14]
-  #   Del delete | ^C close
+  #   Del delete [14] | ^C close
   $out.Write("`r`n")
-  $dim = "${e}[90m"; $key = "${e}[38;5;248m"; $red = "${e}[31m"; $off = "${e}[0m"
+  $dim = "${e}[90m"; $key = "${e}[38;5;248m"; $off = "${e}[0m"
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) {
     $selIt = $list[$script:sel]
@@ -277,7 +277,7 @@ function Draw {
   $out.Write("${key}$arrows PgUp PgDn Home End${off}`r`n")
   if ($n -gt 0) { $openSel = " [$($script:sel + 1)]" } else { $openSel = '' }
   $out.Write("${key}1-9${dim} open | ${key}Enter${dim} open${openSel}${off}`r`n")
-  $out.Write("${key}Del${dim} ${red}delete${dim} | ${key}^C${dim} close${off}")
+  $out.Write("${key}Del${dim} delete${openSel} | ${key}^C${dim} close${off}")
 }
 
 # --- main loop ------------------------------------------------------------------------
