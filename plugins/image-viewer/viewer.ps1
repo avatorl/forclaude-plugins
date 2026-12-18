@@ -198,7 +198,7 @@ function Get-Layout([object]$it) {
 function Get-LastShown([int]$from) {
   # Index of the last image that fits when drawing starts at $from (at least $from itself).
   $rows = [Console]::WindowHeight
-  $used = 5
+  $used = 6
   $last = $from
   for ($i = $from; $i -lt $script:items.Count; $i++) {
     $need = (Get-Layout $script:items[$i])[0] + 1
@@ -221,7 +221,7 @@ function Draw {
   if ($script:top -lt 0) { $script:top = 0 }
   Clear-Host
   $rows  = [Console]::WindowHeight
-  $used  = 5                      # a blank line and the four footer lines
+  $used  = 6                      # two blank lines and the four footer lines
   $shown = $script:top - 1
   $out   = [Console]::Out
   $row   = 1                      # screen row (1-based) where the next image starts
@@ -261,7 +261,7 @@ function Draw {
   #   up down PgUp PgDn Home End
   #   1-9 open | Enter open [14]
   #   Del delete [14] | ^C close
-  $out.Write("`r`n")
+  $out.Write("`r`n`r`n")                       # two blank lines above the footer
   $dim = "${e}[90m"; $key = "${e}[38;5;248m"; $off = "${e}[0m"
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) {
