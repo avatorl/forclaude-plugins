@@ -198,7 +198,7 @@ function Get-Layout([object]$it) {
 function Get-LastShown([int]$from) {
   # Index of the last image that fits when drawing starts at $from (at least $from itself).
   $rows = [Console]::WindowHeight
-  $used = 3
+  $used = 4
   $last = $from
   for ($i = $from; $i -lt $script:items.Count; $i++) {
     $need = (Get-Layout $script:items[$i])[0] + 1
@@ -210,7 +210,7 @@ function Get-LastShown([int]$from) {
 }
 
 function Draw {
-  # Images from $top down, as many as fit above the two footer lines (at least one).
+  # Images from $top down, as many as fit above the three footer lines (at least one).
   # The selected image ($sel) is always kept in view; its caption is marked with ">".
   $list = $script:items
   $n = $list.Count
@@ -221,7 +221,7 @@ function Draw {
   if ($script:top -lt 0) { $script:top = 0 }
   Clear-Host
   $rows  = [Console]::WindowHeight
-  $used  = 3                      # a blank line and the two footer lines
+  $used  = 4                      # a blank line and the three footer lines
   $shown = $script:top - 1
   $out   = [Console]::Out
   $row   = 1                      # screen row (1-based) where the next image starts
@@ -257,10 +257,11 @@ function Draw {
   }
   # Footer, dark grey, after a blank line: the selection, then the keys.
   $out.Write("`r`n")
-  $arrows = "$([char]0x2191)$([char]0x2193)"     # up and down arrow characters (file stays ASCII)
-  if ($n -gt 0) { $range = "$($script:sel + 1) of $n | $arrows PgUp PgDn Home End" } else { $range = '0 of 0' }
+  $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
+  if ($n -gt 0) { $range = "$($script:top + 1)-$($shown + 1) of $n | selected: $($script:sel + 1)" } else { $range = '0 of 0' }
   $out.Write("${e}[90m$range${e}[0m`r`n")
-  $out.Write("${e}[90m1-9 open | Del remove | Ctrl+C close${e}[0m")
+  $out.Write("${e}[90m$arrows PgUp PgDn${e}[0m`r`n")
+  $out.Write("${e}[90m1-9 open | Ctrl+C close | Del remove${e}[0m")
 }
 
 # --- main loop ------------------------------------------------------------------------
