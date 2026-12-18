@@ -1,0 +1,22 @@
+{
+  "name": "avatorl",
+  "owner": {
+    "name": "avatorl",
+    "url": "https://github.com/avatorl"
+  },
+  "metadata": {
+    "description": "Claude Code plugins by avatorl"
+  },
+  "plugins": [
+    {
+      "name": "image-viewer",
+      "source": "./plugins/image-viewer",
+      "description": "See images in Claude Code on Windows, in a Windows Terminal side pane (Sixel)."
+    },
+    {
+      "name": "status-line",
+      "source": "./plugins/status-line",
+      "description": "Multi-line PowerShell status line for Claude Code on Windows: context bar, session tokens, time and cost, Git state, and rate limits with a pace calendar."
+    }
+  ]
+}
