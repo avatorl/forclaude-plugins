@@ -198,7 +198,7 @@ function Get-Layout([object]$it) {
 function Get-LastShown([int]$from) {
   # Index of the last image that fits when drawing starts at $from (at least $from itself).
   $rows = [Console]::WindowHeight
-  $used = 4
+  $used = 5
   $last = $from
   for ($i = $from; $i -lt $script:items.Count; $i++) {
     $need = (Get-Layout $script:items[$i])[0] + 1
@@ -210,7 +210,7 @@ function Get-LastShown([int]$from) {
 }
 
 function Draw {
-  # Images from $top down, as many as fit above the three footer lines (at least one).
+  # Images from $top down, as many as fit above the four footer lines (at least one).
   # The selected image ($sel) is always kept in view; its caption is marked with ">".
   $list = $script:items
   $n = $list.Count
@@ -221,7 +221,7 @@ function Draw {
   if ($script:top -lt 0) { $script:top = 0 }
   Clear-Host
   $rows  = [Console]::WindowHeight
-  $used  = 4                      # a blank line and the three footer lines
+  $used  = 5                      # a blank line and the four footer lines
   $shown = $script:top - 1
   $out   = [Console]::Out
   $row   = 1                      # screen row (1-based) where the next image starts
@@ -255,11 +255,14 @@ function Draw {
     $row = $capRow + 1
     $shown = $i
   }
-  # Footer, dark grey, after a blank line (3 rows, kept within 29 columns for the default pane):
-  #   13-15 of 26 | selected: [14]     the selected number is green (pasted) or blue (agent)
+  # Footer, 4 rows, kept within 29 columns for the default pane. Key labels are light grey,
+  # descriptions dark grey, the word "delete" red, the selected number green (pasted) or blue (agent):
+  #   13-15 of 26 | selected: [14]
   #   up down PgUp PgDn Home End
-  #   1-9 open | Del | ^C close        Del is red
+  #   1-9 or Enter open
+  #   Del delete | ^C close
   $out.Write("`r`n")
+  $dim = "${e}[90m"; $key = "${e}[37m"; $red = "${e}[31m"; $off = "${e}[0m"
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) {
     $selIt = $list[$script:sel]
@@ -267,12 +270,13 @@ function Draw {
     $label = 'selected: '
     $plainText = "$($script:top + 1)-$($shown + 1) of $n | ${label}[$($script:sel + 1)]"
     if ($plainText.Length -gt [Console]::WindowWidth) { $label = '' }     # three-digit numbers: drop the word
-    $out.Write("${e}[90m$($script:top + 1)-$($shown + 1) of $n | ${label}${e}[${selColor}m[$($script:sel + 1)]${e}[0m`r`n")
+    $out.Write("${dim}$($script:top + 1)-$($shown + 1) of $n | ${label}${e}[${selColor}m[$($script:sel + 1)]${off}`r`n")
   } else {
-    $out.Write("${e}[90m0 of 0${e}[0m`r`n")
+    $out.Write("${dim}0 of 0${off}`r`n")
   }
-  $out.Write("${e}[90m$arrows PgUp PgDn Home End${e}[0m`r`n")
-  $out.Write("${e}[90m1-9 open | ${e}[31mDel${e}[90m | ^C close${e}[0m")
+  $out.Write("${key}$arrows PgUp PgDn Home End${off}`r`n")
+  $out.Write("${key}1-9${dim} or ${key}Enter${dim} open${off}`r`n")
+  $out.Write("${key}Del${dim} ${red}delete${dim} | ${key}^C${dim} close${off}")
 }
 
 # --- main loop ------------------------------------------------------------------------
