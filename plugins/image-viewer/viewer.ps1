@@ -249,7 +249,11 @@ function Draw {
     # blue = shown by the agent. The name is an OSC 8 hyperlink to the original file,
     # so Ctrl+Click opens it. The selected image gets a bold "> " marker and bold text.
     if ($it.source -eq 'user') { $color = '32' } else { $color = '94' }
-    if ($i -eq $script:sel) { $mark = "${e}[1m> "; $bold = '1;' } else { $mark = '  '; $bold = '' }
+    if ($i -eq $script:sel) {
+      # Selected: a brighter version of the caption colour (bright green / bright cyan), bold.
+      if ($it.source -eq 'user') { $color = '92' } else { $color = '96' }
+      $mark = "${e}[1m> "; $bold = '1;'
+    } else { $mark = '  '; $bold = '' }
     $out.Write("${e}[${bold}${color}m${mark}[$($i + 1)] ${e}]8;;$($it.uri)${e}\$($it.name)${e}]8;;${e}\${e}[0m`r`n")
     $used += $need
     $row = $capRow + 1
