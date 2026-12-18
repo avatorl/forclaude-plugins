@@ -17,6 +17,7 @@
     heartbeat    touched every second so show_image.py knows the pane is alive
     geometry     "<columns> <cell width px>", so show_image.py can fit images to the pane
     launching    written by show_image.py when it opens the pane; removed once running
+    selected.json the image selected in the pane (read by "show_image.py --selected")
     close.flag   created by "show_image.py --close"; the viewer exits
 
   Optional settings in ConfigDir (shared by all panes):
@@ -40,10 +41,21 @@ $heartbeat  = Join-Path $StateDir 'heartbeat'
 $geometry   = Join-Path $StateDir 'geometry'
 $launching  = Join-Path $StateDir 'launching'
 $closeFlag  = Join-Path $StateDir 'close.flag'
+$selectedPath = Join-Path $StateDir 'selected.json'
 $imageExts  = @('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff', '.ico')
 
 function Write-Heartbeat {
   try { [IO.File]::WriteAllText($heartbeat, [DateTime]::UtcNow.ToString('o')) } catch {}
+}
+
+function Write-Selection {
+  # Tell show_image.py (and so Claude) which image is selected: --selected reads this file.
+  try {
+    if ($script:items.Count -eq 0) { Remove-Item -LiteralPath $selectedPath -ErrorAction SilentlyContinue; return }
+    $it = $script:items[$script:sel]
+    $json = ConvertTo-Json -Compress -InputObject ([ordered]@{ number = $script:sel + 1; name = [string]$it.name; src = [string]$it.src })
+    [IO.File]::WriteAllText($selectedPath, $json, (New-Object Text.UTF8Encoding($false)))
+  } catch {}
 }
 
 function Write-Geometry {
@@ -290,12 +302,12 @@ try {
     $sizeNow = "$([Console]::WindowWidth)x$([Console]::WindowHeight)"
     if ($sizeNow -ne $lastSize) { $lastSize = $sizeNow; Write-Geometry; $dirty = $true }
 
-    if ($dirty) { $dirty = $false; Draw }
+    if ($dirty) { $dirty = $false; Draw; Write-Selection }
     Start-Sleep -Milliseconds 150
   }
 } finally {
   # Leave the terminal as we found it, and tell show_image.py we are gone.
   [Console]::Out.Write("${e}[0m${e}[?1007l${e}[?1049l")
   try { [Console]::CursorVisible = $true } catch {}
-  Remove-Item -LiteralPath $heartbeat, $geometry -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $heartbeat, $geometry, $selectedPath -ErrorAction SilentlyContinue
 }

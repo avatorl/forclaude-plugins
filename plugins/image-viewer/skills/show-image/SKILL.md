@@ -1,6 +1,6 @@
 ---
 name: show-image
-description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane. Pasted images are shown automatically, so not for those.
+description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane, or asks which image is selected in the pane (or refers to "the selected image" / "this one"). Pasted images are shown automatically, so not for those.
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/show_image.py":*)
 ---
 
@@ -40,6 +40,7 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 | Open the pane with the current images | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --open` |
 | Close the pane | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --close` |
 | Remove all images | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --clear` |
+| Find out which image the user has selected in the pane | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --selected` |
 
 - Always use `--source agent`, also when the user asked to see a file. `--source user`
   (green) is only for pasted images; the hook adds those.
@@ -49,6 +50,14 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 - Several images: one command per image. The one to look at first goes last, so it is #1.
 - Options, only if the user asks: `--size 0.3` (pane width as a fraction of the window),
   `--max-width` / `--max-height` (pixels), `--window` (separate window instead of a pane).
+
+## The selected image
+
+The user moves a selection (a bold `>` before the caption) with the arrow keys or the mouse
+wheel. The first image is NOT always the selected one. When the user asks which image is
+selected, or refers to "the selected one" / "this image", run `--selected`: it prints the
+number, name and full path. Read that file (with the Read tool) if you need to look at it.
+Never guess from #1, and run it again each time you are asked, because the selection changes.
 
 ## After showing
 
@@ -72,6 +81,6 @@ gives the pasted file's path, show it with `--source user`, since the user paste
 
 ## Pane keys (only to answer questions)
 
-Up/Down or mouse wheel: scroll. PgDn / PgUp or Space / B: scroll three. Home / End: first / last.
-1-9: open that image in the default image viewer. Ctrl+Click a name: open the file.
+Up/Down or mouse wheel: move the selection. PgDn / PgUp or Space / B: move it three. Home / End: first / last.
+Enter: open the selected image. 1-9: open that image (the top nine) in the default image viewer. Ctrl+Click a name: open the file.
 Ctrl+C in the pane, or asking Claude: close the pane.

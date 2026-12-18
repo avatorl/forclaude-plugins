@@ -10,6 +10,7 @@ Usage:
     python show_image.py --open                          open the pane with the current stack
     python show_image.py --close                         close the pane
     python show_image.py --clear                         empty the stack
+    python show_image.py --selected                      print the image selected in the pane
 
 Behaviour:
     * Up to MAX_ITEMS (100) images, newest on top as #1; the oldest falls off when a new
@@ -77,6 +78,7 @@ HEARTBEAT = STATE / "heartbeat"      # touched every second by a running viewer
 GEOMETRY = STATE / "geometry"        # "<columns> <cell width px>", written by the viewer
 LAUNCHING = STATE / "launching"      # set while a new pane is starting up
 CLOSE_FLAG = STATE / "close.flag"    # asks the viewer to exit
+SELECTED = STATE / "selected.json"   # the image selected in the pane, written by the viewer
 LOCK = STATE / "lock"
 
 MAX_ITEMS = 100                                  # the oldest image falls off beyond this
@@ -408,6 +410,22 @@ def cmd_clear(_: argparse.Namespace) -> str:
     return "cleared the image stack"
 
 
+def cmd_selected(_: argparse.Namespace) -> str:
+    """Report the image the user has selected in the pane (arrows / mouse wheel)."""
+    if not pane_alive():
+        raise ShowImageError("no viewer pane is open")
+    try:
+        sel = json.loads(SELECTED.read_text(encoding="utf-8"))
+        src, number = str(sel["src"]), int(sel["number"])
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ShowImageError("the pane has not reported a selection yet")
+    items = load_items()
+    for i, it in enumerate(items):                 # the pane may be a moment behind the stack
+        if os.path.normcase(str(it.get("src", ""))) == os.path.normcase(src):
+            return f"selected: #{i + 1} of {len(items)} is {it.get('name', Path(src).name)} ({src})"
+    raise ShowImageError(f"selected image #{number} is no longer in the stack")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Show images in a Windows Terminal side pane.")
     ap.add_argument("image", nargs="?", help="image file to add as #1")
@@ -415,6 +433,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--open", action="store_true", help="open the pane with the current stack")
     group.add_argument("--close", action="store_true", help="close the pane")
     group.add_argument("--clear", action="store_true", help="remove all images from the stack")
+    group.add_argument("--selected", action="store_true", help="print the image currently selected in the pane")
     ap.add_argument("--name", default=None, help="caption to show instead of the file name")
     ap.add_argument("--source", choices=("user", "agent"), default="agent",
                     help="who added it, shown by the colour of its caption: user (green: a pasted image) or agent (blue: shown by Claude)")
@@ -423,8 +442,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--size", type=float, default=0.2, help="pane width as a fraction of the window")
     ap.add_argument("--window", action="store_true", help="open a new window instead of a split pane")
     a = ap.parse_args(argv)
-    if bool(a.image) == (a.open or a.close or a.clear):
-        ap.error("give either an image path or one of --open / --close / --clear")
+    if bool(a.image) == (a.open or a.close or a.clear or a.selected):
+        ap.error("give either an image path or one of --open / --close / --clear / --selected")
     if not 16 <= a.max_width <= 2000 or not 16 <= a.max_height <= 2000:
         ap.error("--max-width and --max-height must be between 16 and 2000")
     if not 0.05 <= a.size <= 0.9:
@@ -440,6 +459,8 @@ def main(argv: list[str]) -> int:
             msg = cmd_close(a)
         elif a.clear:
             msg = cmd_clear(a)
+        elif a.selected:
+            msg = cmd_selected(a)
         elif a.open:
             msg = cmd_open(a)
         else:
