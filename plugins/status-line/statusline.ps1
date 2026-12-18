@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.6.0
+# Version: 1.6.1
 #
 # Claude Code runs this script on every status line refresh and pipes a JSON payload
 # (model, context window, cost, rate limits, workspace...) to its stdin. The script
@@ -31,7 +31,7 @@
 #     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.6.0'
+$script:StatuslineVersion = '1.6.1'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -77,6 +77,13 @@ $GitFetchLockTimeoutSeconds = 600
 $SegmentFallbackMaxLength = 50
 $SegmentMinLength = 12
 
+# 5h pace: a gap under $FiveHourOnPaceMinutes either way is shown as "on pace". In the
+# last $FiveHourFinalMinutes before the reset the tighter $FiveHourFinalOnPaceMinutes
+# applies, so even a small gap shows while the window is about to end.
+$FiveHourOnPaceMinutes = 15
+$FiveHourFinalMinutes = 30
+$FiveHourFinalOnPaceMinutes = 1
+
 # 7d pace: a gap up to this many percentage points either way is shown as "on pace"
 # (one point of the 7-day window is about 1h 41m, so 5 points = 8.4 hours). From
 # $SevenDayHighUsagePercent used, the tighter $SevenDayHighUsageOnPacePoints applies,
@@ -101,6 +108,7 @@ $ConfigurableSettings = @(
     'Line1Layout', 'Line2Layout', 'Line3Layout', 'Line4Layout', 'Line5Layout',
     'ShowSectionLabels', 'ShowPlanName', 'ShowResetTime', 'DurationFallbackMode', 'DebugLog',
     'GitFetchRefreshSeconds', 'GitFetchLockTimeoutSeconds', 'SegmentFallbackMaxLength', 'SegmentMinLength',
+    'FiveHourOnPaceMinutes', 'FiveHourFinalMinutes', 'FiveHourFinalOnPaceMinutes',
     'SevenDayOnPacePoints', 'SevenDayHighUsagePercent', 'SevenDayHighUsageOnPacePoints', 'AutoCompactBufferTokens'
 )
 $ConfigPath = Join-Path $HOME '.claude\claude-status-line.json'
@@ -1027,9 +1035,9 @@ function Format-ApproxHours([double]$Seconds) {
 # The gap is shown as time, e.g. "21m behind": how far usage trails or leads an
 # even spend of the allowance over the window. With -GapInHours (7d) it is rounded
 # to whole hours, "~2h ahead" or "~1d 17h behind"; under 30 minutes it is "on pace".
-# A gap up to $OnPacePoints percentage points either way is also "on pace"
+# A gap up to $OnPacePoints percentage points, or under $OnPaceSeconds, either way is also "on pace"
 # (0: only under half a point).
-function Get-PaceMeter($UsedPercentage, [double]$SecondsLeft, [double]$WindowSeconds, [int]$Width, [switch]$GapInHours, [double]$OnPacePoints = 0) {
+function Get-PaceMeter($UsedPercentage, [double]$SecondsLeft, [double]$WindowSeconds, [int]$Width, [switch]$GapInHours, [double]$OnPacePoints = 0, [double]$OnPaceSeconds = 0) {
     $used = Get-Number $UsedPercentage
     if ($null -eq $used -or $WindowSeconds -le 0 -or $Width -le 0) { return $null }
 
@@ -1058,7 +1066,7 @@ function Get-PaceMeter($UsedPercentage, [double]$SecondsLeft, [double]$WindowSec
 
     # On pace: within half a point, within the window's tolerance, or a gap too
     # small to show (under a minute, or under 30 minutes with -GapInHours).
-    if ([math]::Abs($diff) -lt 0.5 -or [math]::Abs($diff) -le $OnPacePoints -or -not $deltaTime) {
+    if ([math]::Abs($diff) -lt 0.5 -or [math]::Abs($diff) -le $OnPacePoints -or $deltaSeconds -lt $OnPaceSeconds -or -not $deltaTime) {
         $cal = "$past$($char * $nowIndex)$($script:NowMarker)$rst$future$($char * $futureCount)$rst"
         return "$cal $($script:Grey)on pace$rst"
     }
@@ -1089,7 +1097,8 @@ function Get-RateLimitSegment($Payload) {
     $parts = [System.Collections.Generic.List[string]]::new()
     foreach ($window in @(
         # 5h: 20 slots of 15 minutes.
-        @{ Path = 'rate_limits.five_hour'; Label = '5h'; Seconds = 18000; PaceSlots = 20; ResetTimeFormat = 'HH:mm' },
+        @{ Path = 'rate_limits.five_hour'; Label = '5h'; Seconds = 18000; PaceSlots = 20; ResetTimeFormat = 'HH:mm'
+           OnPaceSeconds = [double]$script:FiveHourOnPaceMinutes * 60; FinalSeconds = [double]$script:FiveHourFinalMinutes * 60; FinalOnPaceSeconds = [double]$script:FiveHourFinalOnPaceMinutes * 60 },
         # 7d: 42 slots of 4 hours.
         @{ Path = 'rate_limits.seven_day'; Label = '7d'; Seconds = 604800; PaceSlots = 42; ResetTimeFormat = 'yyyy-MM-dd HH:mm'; GapInHours = $true
            OnPacePoints = $script:SevenDayOnPacePoints; HighUsagePercent = $script:SevenDayHighUsagePercent; HighUsageOnPacePoints = $script:SevenDayHighUsageOnPacePoints },
@@ -1114,7 +1123,12 @@ function Get-RateLimitSegment($Payload) {
             if ($window.HighUsagePercent -and (Get-Number $percentage) -ge $window.HighUsagePercent) {
                 $onPacePoints = [math]::Min($onPacePoints, [double]$window.HighUsageOnPacePoints)
             }
-            $pace = Get-PaceMeter $percentage $secondsLeft $window.Seconds $window.PaceSlots -GapInHours:([bool]$window.GapInHours) -OnPacePoints $onPacePoints
+            # Tighter tolerance close to the reset, so any real gap shows while the window ends.
+            $onPaceSeconds = [double]$window.OnPaceSeconds
+            if ($window.FinalSeconds -and $secondsLeft -le $window.FinalSeconds) {
+                $onPaceSeconds = [math]::Min($onPaceSeconds, [double]$window.FinalOnPaceSeconds)
+            }
+            $pace = Get-PaceMeter $percentage $secondsLeft $window.Seconds $window.PaceSlots -GapInHours:([bool]$window.GapInHours) -OnPacePoints $onPacePoints -OnPaceSeconds $onPaceSeconds
         }
         if ($pace) { $text += " $pace" }
         elseif ($window.Seconds -gt 0) { $text += " $usage" }

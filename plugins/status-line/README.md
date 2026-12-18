@@ -1,6 +1,6 @@
 # Claude Code Status Line
 
-**Version 1.6.0.** A status line for Claude Code on Windows. It shows the model, how full the context is, how much the session has used, your Git state and your usage limits, all at the bottom of the screen.
+**Version 1.6.1.** A status line for Claude Code on Windows. It shows the model, how full the context is, how much the session has used, your Git state and your usage limits, all at the bottom of the screen.
 
 ![The status line in Windows Terminal: model, context bar, session tokens, time and cost; workspace and session; Git state; 5h and 7d pace calendars](assets/statusline.png)
 
@@ -8,7 +8,7 @@
 Opus 5.5 high ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 62% of 400K (1M) | session i 346 o 119.8K cache w 443.3K cache r 20.1M | API 4m S 7h 20m | $2.03
 D:\work\my-project | Refactor status output | +12 -3
 owner/repo | ● synced | main
-5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 11m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h | status line v1.6.0
+5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 41m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h | status line v1.6.1
 ```
 
 ## What you see
@@ -109,6 +109,9 @@ Keys in `~/.claude/claude-status-line.json` are the names below without `$`. Wit
 | `GitFetchLockTimeoutSeconds` | `600` | Age after which a stuck fetch lock is ignored |
 | `SegmentFallbackMaxLength` | `50` | Max length of path, session, repo and branch names when the terminal width is unknown |
 | `SegmentMinLength` | `12` | Shortest those names are cut to while fitting a row |
+| `FiveHourOnPaceMinutes` | `15` | A 5h gap under this many minutes either way shows as `on pace` |
+| `FiveHourFinalMinutes` | `30` | In this many last minutes before the 5h reset, `FiveHourFinalOnPaceMinutes` applies instead |
+| `FiveHourFinalOnPaceMinutes` | `1` | Tighter 5h on-pace tolerance close to the reset: a gap of 1 minute or more shows |
 | `SevenDayOnPacePoints` | `5` | A 7d gap up to this many percentage points (5 = 8.4 hours) shows as `on pace` |
 | `SevenDayHighUsagePercent` | `95` | From this 7d usage on, `SevenDayHighUsageOnPacePoints` applies instead |
 | `SevenDayHighUsageOnPacePoints` | `1` | Tighter 7d on-pace tolerance at high usage (1 point = 1h 41m) |
@@ -143,7 +146,7 @@ $Line5Layout = @()
 | `git_sync` | `● synced`, `○ synced dirty`, `○ ahead 2`, `○ behind 1`, `○ diverged 1/3`, `○ no upstream` |
 | `git_detail` | Branch, and staged, unstaged, untracked and conflicted file counts |
 | `rate_limits` | 5-hour and 7-day pace calendars and a spend limit bar, with reset countdowns; see [Rate limits](#rate-limits) |
-| `statusline_version` | This status line's version, dim (`status line v1.6.0`) |
+| `statusline_version` | This status line's version, dim (`status line v1.6.1`) |
 | `version` | Not in the default layout. Claude Code's version, dim (`v2.1.351`) |
 
 ### Context bar
@@ -165,7 +168,7 @@ $Line5Layout = @()
 ### Rate limits
 
 - **No percentage** for 5h and 7d: the pace calendar shows usage against time instead. The percentage appears only while there is no reset time to draw a calendar from.
-- **Pace calendar**, modeled on the Copilot status line: 5h is 20 slots of 15 minutes, 7d is 42 slots of 4 hours. Light grey slots are past, `◆` is now, dark grey slots are future. Green slots before `◆` mean usage trails an even pace; red slots after it mean it runs ahead. The gap is shown as time (`21m behind`, `1h 5m ahead`, `on pace`, `limit reached`). For 7d it is rounded to whole hours (`~2h ahead`), since one percentage point there is about 1h 41m. A 7d gap of up to 5 points either way counts as `on pace`; from 95% used the tolerance drops to 1 point.
+- **Pace calendar**, modeled on the Copilot status line: 5h is 20 slots of 15 minutes, 7d is 42 slots of 4 hours. Light grey slots are past, `◆` is now, dark grey slots are future. Green slots before `◆` mean usage trails an even pace; red slots after it mean it runs ahead. The gap is shown as time (`21m behind`, `1h 5m ahead`, `on pace`, `limit reached`). For 7d it is rounded to whole hours (`~2h ahead`), since one percentage point there is about 1h 41m. A 5h gap under 15 minutes either way counts as `on pace`; in the last 30 minutes before the reset, any gap of 1 minute or more shows. A 7d gap of up to 5 points either way counts as `on pace`; from 95% used the tolerance drops to 1 point.
 - **Reset**: a countdown (`↻ 4h 1m`, `↻ 3d 0h`). With `ShowResetTime` the local time follows it.
 - **Spend limit**, when present: a 10-cell usage bar with percentage and reset countdown.
 - A malformed reset time hides only that window's countdown and calendar, not the whole row.

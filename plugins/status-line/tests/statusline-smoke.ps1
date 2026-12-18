@@ -105,7 +105,7 @@ try {
         'session i 65 o 12.2K cache w 1.5K cache r 270K',   # main (A, S, B) + subagent X
         'API 1m S 54m',
         'D:\TEST', 'Status line test', '+12', '-3', 'example/project',
-        '11m ahead', "$([char]0x21BB) 4h 1m",
+        "$([char]0x21BB) 4h 1m",
         '~1d 18h ahead', "$([char]0x21BB) 3d 0h"
     )
     if ($plain -notmatch "$([char]0x21BB) 4h 1m( |$)") { throw "5h reset countdown missing: $plain" }
@@ -113,9 +113,23 @@ try {
     if ($plain -notmatch "$([char]0x21BB) 3d 0h( |$)") { throw "7d reset countdown missing: $plain" }
     if ($plain -match "3d 0h \d{4}-\d\d-\d\d") { throw "7d reset date shown while ShowResetTime is off: $plain" }
     if ($plain -notmatch "5h $cell" -or $plain -notmatch "7d $cell") { throw "5h and 7d should show the pace calendar without a percentage: $plain" }
-    foreach ($absent in @('pace ', 'i 4.5K', 'v2.1.351', '200K+', 'thinking')) {
+    foreach ($absent in @('i 4.5K', 'v2.1.351', '200K+', 'thinking')) {
         if ($plain.Contains($absent)) { throw "Output should not contain '$absent': $plain" }
     }
+
+    # 5h pace: an 11-minute gap is within the 15-minute tolerance ("on pace"); a gap of
+    # about an hour is shown.
+    if ($plain -notmatch "5h \S+ on pace ") { throw "5h gap under 15 minutes should be on pace: $plain" }
+    $aheadPayload = $payload | ConvertFrom-Json -AsHashtable
+    $aheadPayload.rate_limits.five_hour.used_percentage = 40
+    $aheadPlain = Invoke-StatusLine ($aheadPayload | ConvertTo-Json -Depth 8 -Compress)
+    if ($aheadPlain -notmatch "5h \S+ 1h \d+m ahead ") { throw "5h gap of about an hour should show as ahead: $aheadPlain" }
+    # In the last 30 minutes before the 5h reset, a 5-minute gap is shown.
+    $finalPayload = $payload | ConvertFrom-Json -AsHashtable
+    $finalPayload.rate_limits.five_hour.used_percentage = 95
+    $finalPayload.rate_limits.five_hour.resets_at = [DateTimeOffset]::UtcNow.AddMinutes(20).ToUnixTimeSeconds()
+    $finalPlain = Invoke-StatusLine ($finalPayload | ConvertTo-Json -Depth 8 -Compress)
+    if ($finalPlain -notmatch "5h \S+ [4-6]m ahead ") { throw "5h gap of 5 minutes near the reset should show as ahead: $finalPlain" }
 
     # Completing message C's line must add it on the next (incremental) refresh.
     [System.IO.File]::AppendAllText($transcriptPath, "`n")
