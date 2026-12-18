@@ -7,7 +7,7 @@ allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/show_image.py":*)
 # Show images in the side pane
 
 Claude Code cannot display images in the chat. This plugin shows them in a narrow
-Windows Terminal pane next to Claude: every image of the session, newest on top as #1 (keys 1-9 open the top nine). The colour of
+Windows Terminal pane next to Claude: up to 100 images, newest on top as #1 (the oldest drops off) (keys 1-9 open the top nine). The colour of
 each image's caption (`[#] name`) shows how it got there: green for images the user
 pasted (added by the plugin's hook), blue for every image Claude shows.
 

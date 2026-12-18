@@ -16,7 +16,7 @@ your conversation:
 
 Under each image you'll see its number and name, like `[1] photo.png`. Images you paste are named `Pasted_1.png`, `Pasted_2.png`, and so on (with the image's real extension) (the same number as Claude Code's `[Image #N]`). The colour tells
 you how it got there: **green** for images you pasted, **blue** for images Claude shows you. The pane keeps
-every image of the session, newest on top (scroll for older ones; keys 1-9 open the top nine), and your typing stays in Claude's pane.
+the last 100 images of the session, newest on top (scroll for older ones; keys 1-9 open the top nine), and your typing stays in Claude's pane.
 
 Nothing leaves your computer: no network access, no telemetry.
 

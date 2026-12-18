@@ -12,8 +12,9 @@ Usage:
     python show_image.py --clear                         empty the stack
 
 Behaviour:
-    * Every image of the session is kept, newest on top as #1 (no limit). Only the
-      top OPEN_KEYS images get a number key in the pane; the rest are reached by scrolling.
+    * Up to MAX_ITEMS (100) images, newest on top as #1; the oldest falls off when a new
+      one is added. Only the top OPEN_KEYS images get a number key in the pane; the rest
+      are reached by scrolling.
     * Adding an image that is already in the stack moves it to the top.
     * One pane at most: if the viewer is running it is updated, otherwise a
       new split pane opens next to the current one and focus returns to it.
@@ -78,6 +79,7 @@ LAUNCHING = STATE / "launching"      # set while a new pane is starting up
 CLOSE_FLAG = STATE / "close.flag"    # asks the viewer to exit
 LOCK = STATE / "lock"
 
+MAX_ITEMS = 100                                  # the oldest image falls off beyond this
 OPEN_KEYS = 9                                    # informational: keys 1-9 open the top nine
 MAX_FILE_BYTES = 50 * 1024 * 1024    # refuse larger files outright
 HEARTBEAT_MAX_AGE = 5.0              # seconds; older means the viewer is gone
@@ -367,6 +369,9 @@ def cmd_add(a: argparse.Namespace) -> str:
             "source": a.source,
             "added": time.time(),
         })
+        for old in items[MAX_ITEMS:]:              # the oldest falls off
+            remove_quietly(old["six"])
+        items = items[:MAX_ITEMS]
         save_items(items)
         prune(items)
 
