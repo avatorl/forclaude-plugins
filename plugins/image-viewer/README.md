@@ -52,6 +52,7 @@ In the pane:
 | Home / End | select the first / last image |
 | Enter | open the selected image full size (works for every image, not just the top nine) |
 | 1–9 | open the top nine images (1 to 9) full size; for older ones, Ctrl+Click the name |
+| Del | remove the selected image from the pane (only the pane's copy; your original file is never deleted) |
 | Ctrl+Click a name | open that image full size |
 | Ctrl+C | close the pane (or ask Claude to close it) |
 

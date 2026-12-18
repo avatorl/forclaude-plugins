@@ -8,6 +8,7 @@
   Keys:  Up/Down or mouse wheel  move the selection (marked ">") one image
          PgDn / PgUp, Space / B  move the selection three images down / up
          Home / End              first / last image
+         Del                     remove the selected image from the pane (the original file stays)
          Enter                   open the selected image in the default image viewer
          1-9                     open image 1-9 (the top nine) in the default image viewer
          Ctrl+C                  close the pane
@@ -28,7 +29,9 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$StateDir,
-  [string]$ConfigDir = (Split-Path -Parent $StateDir)
+  [string]$ConfigDir = (Split-Path -Parent $StateDir),
+  [string]$PyExe = '',        # python and show_image.py, so Del can remove an image from the stack
+  [string]$ShowPy = ''
 )
 
 # A display loop must not die or print errors into the picture on a transient file error;
@@ -46,6 +49,19 @@ $imageExts  = @('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff
 
 function Write-Heartbeat {
   try { [IO.File]::WriteAllText($heartbeat, [DateTime]::UtcNow.ToString('o')) } catch {}
+}
+
+function Remove-Selected {
+  # Del: take the selected image out of the pane. show_image.py (which owns the stack and its
+  # lock) deletes the pane's Sixel copy; the original image file is never touched.
+  if (-not $PyExe -or -not $ShowPy -or $script:items.Count -eq 0) { return }
+  $src = [string]$script:items[$script:sel].src
+  if (-not $src) { return }
+  $script:keepSel = $true                     # stay at the same position after the stack reloads
+  $oldSession = $env:WT_SESSION
+  $env:WT_SESSION = Split-Path -Leaf $StateDir  # this pane's own id would point at another folder
+  try { & $PyExe $ShowPy --remove $src | Out-Null } catch {}
+  $env:WT_SESSION = $oldSession
 }
 
 function Write-Selection {
@@ -244,13 +260,14 @@ function Draw {
   $arrows = "$([char]0x2191)$([char]0x2193)"     # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) { $range = "$($script:sel + 1) of $n | $arrows PgUp PgDn Home End" } else { $range = '0 of 0' }
   $out.Write("${e}[90m$range${e}[0m`r`n")
-  $out.Write("${e}[90m1-9 open | Ctrl+C close${e}[0m")
+  $out.Write("${e}[90m1-9 open | Del remove | Ctrl+C close${e}[0m")
 }
 
 # --- main loop ------------------------------------------------------------------------
 
 $top       = 0
 $sel       = 0
+$keepSel   = $false
 $lastStamp = $null
 $lastSize  = ''
 $dirty     = $true
@@ -273,8 +290,7 @@ try {
     try { $stamp = [IO.File]::GetLastWriteTimeUtc($itemsPath).Ticks } catch {}
     if ($stamp -and $stamp -ne $lastStamp -and (Read-Items)) {
       $lastStamp = $stamp
-      $top = 0
-      $sel = 0
+      if ($keepSel) { $keepSel = $false } else { $top = 0; $sel = 0 }
       $dirty = $true
     }
 
@@ -290,6 +306,7 @@ try {
         'Home'      { $sel = 0 }
         'End'       { $sel = $items.Count - 1 }
         'Enter'     { Open-Item $sel }
+        'Delete'    { Remove-Selected }
         default {
           $c = [string]$k.KeyChar
           if ($c -eq 'b') { $sel -= 3 }

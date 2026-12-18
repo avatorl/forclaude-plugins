@@ -11,6 +11,7 @@ Usage:
     python show_image.py --close                         close the pane
     python show_image.py --clear                         empty the stack
     python show_image.py --selected                      print the image selected in the pane
+    python show_image.py --remove <image>                remove one image from the pane (not the original file)
     python show_image.py --list                          print every image in the pane, #1 = newest
 
 Behaviour:
@@ -289,11 +290,12 @@ def launch_pane(size: float, window: bool) -> None:
         raise ShowImageError("Windows Terminal (wt.exe) not found")
     if not VIEWER_PS1.is_file():
         raise ShowImageError(f"viewer script missing: {VIEWER_PS1}")
-    for p in (VIEWER_PS1, STATE, ROOT):
+    for p in (VIEWER_PS1, STATE, ROOT, sys.executable, Path(__file__).resolve()):
         if ";" in str(p):  # wt treats ";" as its own command separator
             raise ShowImageError(f"path contains ';', which Windows Terminal cannot pass: {p}")
     ps = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-          "-File", str(VIEWER_PS1), "-StateDir", str(STATE), "-ConfigDir", str(ROOT)]
+          "-File", str(VIEWER_PS1), "-StateDir", str(STATE), "-ConfigDir", str(ROOT),
+          "-PyExe", sys.executable, "-ShowPy", str(Path(__file__).resolve())]
     if window:
         cmd = [wt, "-w", "new"] + ps
     else:
@@ -427,6 +429,24 @@ def cmd_selected(_: argparse.Namespace) -> str:
     raise ShowImageError(f"selected image #{number} is no longer in the stack")
 
 
+def cmd_remove(a: argparse.Namespace) -> str:
+    """Take one image out of the stack and delete its Sixel copy. The original file is never touched."""
+    key = os.path.normcase(os.path.abspath(a.image))
+    removed = 0
+    with state_lock():
+        kept = []
+        for it in load_items():
+            if os.path.normcase(os.path.abspath(str(it.get("src", "")))) == key:
+                remove_quietly(it["six"])
+                removed += 1
+            else:
+                kept.append(it)
+        if removed:
+            save_items(kept)
+            prune(kept)
+    return f"removed {removed} image from the pane" if removed else "that image is not in the pane"
+
+
 def cmd_list(_: argparse.Namespace) -> str:
     """List the pane's images (#1 is the newest) with their full paths."""
     items = load_items()
@@ -443,6 +463,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--close", action="store_true", help="close the pane")
     group.add_argument("--clear", action="store_true", help="remove all images from the stack")
     group.add_argument("--selected", action="store_true", help="print the image currently selected in the pane")
+    ap.add_argument("--remove", action="store_true", help="with an image path: remove it from the pane (the file stays)")
     group.add_argument("--list", action="store_true", help="print every image in the pane, #1 = newest")
     ap.add_argument("--name", default=None, help="caption to show instead of the file name")
     ap.add_argument("--source", choices=("user", "agent"), default="agent",
@@ -452,6 +473,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--size", type=float, default=0.2, help="pane width as a fraction of the window")
     ap.add_argument("--window", action="store_true", help="open a new window instead of a split pane")
     a = ap.parse_args(argv)
+    if a.remove and not a.image:
+        ap.error("--remove needs an image path")
+    if a.remove and (a.open or a.close or a.clear or a.selected or a.list):
+        ap.error("--remove cannot be combined with other actions")
     if bool(a.image) == (a.open or a.close or a.clear or a.selected or a.list):
         ap.error("give either an image path or one of --open / --close / --clear / --selected / --list")
     if not 16 <= a.max_width <= 2000 or not 16 <= a.max_height <= 2000:
@@ -471,6 +496,8 @@ def main(argv: list[str]) -> int:
             msg = cmd_clear(a)
         elif a.list:
             msg = cmd_list(a)
+        elif a.remove:
+            msg = cmd_remove(a)
         elif a.selected:
             msg = cmd_selected(a)
         elif a.open:
