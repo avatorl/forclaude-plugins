@@ -63,7 +63,7 @@ def find_paste(session_id: str, number: str) -> Path | None:
 def show(path: Path, number: str) -> None:
     """Add one image via show_image.py (its own interpreter run, with user site-packages for Pillow)."""
     try:
-        r = subprocess.run([sys.executable, str(SHOW), str(path), "--source", "user", "--name", f"pasted {int(number)}"],
+        r = subprocess.run([sys.executable, str(SHOW), str(path), "--source", "user", "--name", f"Pasted_{int(number)}{path.suffix.lower()}"],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         lines = (r.stdout or r.stderr).strip().splitlines()
         log(f"paste {path.name}: {lines[-1] if lines else r.returncode}")
