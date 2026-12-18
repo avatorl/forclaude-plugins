@@ -241,9 +241,10 @@ function Draw {
   }
   # Footer, dark grey, after a blank line: the selection, then the keys.
   $out.Write("`r`n")
-  if ($n -gt 0) { $range = "$($script:sel + 1) of $n | arrows select" } else { $range = '0 of 0' }
+  $arrows = "$([char]0x2191)$([char]0x2193)"     # up and down arrow characters (file stays ASCII)
+  if ($n -gt 0) { $range = "$($script:sel + 1) of $n | $arrows PgUp PgDn Home End" } else { $range = '0 of 0' }
   $out.Write("${e}[90m$range${e}[0m`r`n")
-  $out.Write("${e}[90mEnter/1-9 open | Ctrl+C close${e}[0m")
+  $out.Write("${e}[90m1-9 open | Ctrl+C close${e}[0m")
 }
 
 # --- main loop ------------------------------------------------------------------------
