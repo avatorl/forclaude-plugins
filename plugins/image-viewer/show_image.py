@@ -6,7 +6,7 @@ shows it in its own Windows Terminal pane (viewer.ps1), which writes the Sixel
 data straight to the terminal.
 
 Usage:
-    python show_image.py <image> [--source user|agent]   add an image as #1
+    python show_image.py <image> [--source user|agent] [--name TEXT]   add an image as #1
     python show_image.py --open                          open the pane with the current stack
     python show_image.py --close                         close the pane
     python show_image.py --clear                         empty the stack
@@ -362,7 +362,7 @@ def cmd_add(a: argparse.Namespace) -> str:
             "six": str(six),
             "src": str(path),
             "uri": path.as_uri(),                  # percent-encoded, safe in an OSC 8 link
-            "name": clean_name(path.name),
+            "name": clean_name(a.name or path.name),
             "h": im.height,
             "source": a.source,
             "added": time.time(),
@@ -410,6 +410,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--open", action="store_true", help="open the pane with the current stack")
     group.add_argument("--close", action="store_true", help="close the pane")
     group.add_argument("--clear", action="store_true", help="remove all images from the stack")
+    ap.add_argument("--name", default=None, help="caption to show instead of the file name")
     ap.add_argument("--source", choices=("user", "agent"), default="agent",
                     help="who added it, shown by the colour of its caption: user (green: a pasted image) or agent (blue: shown by Claude)")
     ap.add_argument("--max-width", type=int, default=400, help="image width limit in pixels")

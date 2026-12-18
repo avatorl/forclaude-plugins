@@ -60,10 +60,10 @@ def find_paste(session_id: str, number: str) -> Path | None:
         time.sleep(0.2)
 
 
-def show(path: Path) -> None:
+def show(path: Path, number: str) -> None:
     """Add one image via show_image.py (its own interpreter run, with user site-packages for Pillow)."""
     try:
-        r = subprocess.run([sys.executable, str(SHOW), str(path), "--source", "user"],
+        r = subprocess.run([sys.executable, str(SHOW), str(path), "--source", "user", "--name", f"pasted {int(number)}"],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         lines = (r.stdout or r.stderr).strip().splitlines()
         log(f"paste {path.name}: {lines[-1] if lines else r.returncode}")
@@ -89,7 +89,7 @@ def main() -> None:
     for n in numbers:                 # in order, so the last pasted image ends up as #1
         path = find_paste(session_id, n)
         if path:
-            show(path)
+            show(path, n)
         else:
             log(f"paste: image #{n} not found on disk")
 
