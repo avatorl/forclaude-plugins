@@ -1,0 +1,201 @@
+import type { ClientModule } from 'claude-code'
+
+type Status = 'DENY' | 'FAIL' | 'ASK'
+type Row = { time: string; status: Status; tool: string; what: string; why: string }
+type Props = { rows: Row[]; cols?: number }
+type On = Record<Status, boolean>
+type State = { sel: number; top?: number; on?: On }
+
+// Each entry takes a blank row, a header row, up to MAX_CMD reason rows and up to MAX_CMD command rows;
+// the footer takes the last four rows (blank, chips, key hints, guard hint). One row above and one below
+// the list are kept for the markers.
+const MAX_CMD = 5
+const FOOTER_ROWS = 4 // blank row, chips, key hints, guard-log-review hint
+const TOP_ROWS = 1 // top right: the record count, or '↑ n more' when scrolled
+const MARKER_ROWS = 1 // under the last visible entry: '↓ n more'
+
+const clipEnd = (s: string, max: number) =>
+  max <= 0 ? '' : s.length <= max ? s : max === 1 ? '…' : s.slice(0, max - 1) + '…'
+
+// Hard-wrap to at most MAX_CMD lines of `w` chars; trim the rest with an ellipsis.
+const wrapCmd = (s: string, w: number, max = MAX_CMD): string[] => {
+  const t = s.replace(/\s+/g, ' ').trim()
+  if (w <= 0) return []
+  const out: string[] = []
+  for (let i = 0; i < t.length && out.length < max; i += w) out.push(t.slice(i, i + w))
+  if (out.length === 0) return []
+  if (t.length > w * max) out[max - 1] = clipEnd(t.slice(w * (max - 1)), w)
+  return out
+}
+
+const RED = '#ff6b6b'
+const ORANGE = '#ffa94d'
+const DARK = '#5c5c5c'
+const BLUE = '#74c0fc'
+const LIGHT = '#8a8a8a'
+const BRIGHT = '#d4d4d4'
+
+const ORDER: Status[] = ['DENY', 'FAIL', 'ASK']
+const KEY_OF: Record<string, Status> = { d: 'DENY', f: 'FAIL', a: 'ASK' }
+const COLOR: Record<Status, string> = { DENY: RED, FAIL: ORANGE, ASK: BLUE }
+const DEFAULT_ON: On = { DENY: true, FAIL: true, ASK: false }
+
+// Surface module: draws this session's blocked, asked and failed tool calls,
+// newest first. Up/Down move the selection, which scrolls the list. The chips in
+// the footer (click, or d / f / a) choose which statuses are listed.
+const Audit: ClientModule<Props, State> = (props, surface) => {
+  const { Box, Text } = surface.elements
+  const all = props.rows
+  const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
+  const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
+
+  const on = surface.state?.on ?? DEFAULT_ON
+  const rows = all.filter(r => on[r.status])
+  const counts: Record<Status, number> = { DENY: 0, FAIL: 0, ASK: 0 }
+  for (const r of all) counts[r.status]++
+
+  const cmdW = Math.max(1, width - 4)
+  const lines = rows.map(r => wrapCmd(r.what, cmdW))
+  const whys = rows.map(r => wrapCmd(r.why, cmdW))
+  const heightOf = (i: number) => 2 + (whys[i]?.length ?? 0) + Math.max(1, lines[i]?.length ?? 0)
+  const footerRows = all.length === 0 ? 1 : FOOTER_ROWS
+  const avail = surface.rows > 0 ? Math.max(1, surface.rows - footerRows - TOP_ROWS - MARKER_ROWS) : Infinity
+
+  // Rows from index `top` through `sel` must fit; scroll `top` down until they do.
+  const fitTop = (sel: number, top: number) => {
+    let t = Math.min(top, sel)
+    const used = () => {
+      let h = 0
+      for (let i = t; i <= sel; i++) h += heightOf(i)
+      return h
+    }
+    while (t < sel && used() > avail) t++
+    return t
+  }
+
+  const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, rows.length - 1))
+  const top = rows.length === 0 ? 0 : fitTop(sel, Math.min(surface.state?.top ?? 0, rows.length - 1))
+  let count = 0
+  for (let h = 0, i = top; i < rows.length; i++) {
+    h += heightOf(i)
+    if (h > avail && count > 0) break
+    count++
+  }
+  const visible = Math.max(1, count)
+  const move = (n: number) => {
+    const s = Math.max(0, Math.min(rows.length - 1, n))
+    surface.setState({ sel: s, top: fitTop(s, top), on })
+  }
+
+  // Flip one status and go back to the newest entry, so what was just turned on
+  // (newer entries sit above the old selection) is not left scrolled out of view.
+  const toggle = (st: Status) => {
+    surface.setState({ sel: 0, top: 0, on: { ...on, [st]: !on[st] } })
+  }
+
+  // The chips as one row of text; each chip's columns are kept for clicks.
+  const chips = ORDER.map(st => `[${on[st] ? 'x' : ' '}] ${st} ${counts[st]}`)
+  const spans: { st: Status; from: number; to: number }[] = []
+  {
+    let x = 0
+    ORDER.forEach((st, i) => {
+      const w = chips[i]?.length ?? 0
+      spans.push({ st, from: x, to: x + w })
+      x += w + 3
+    })
+  }
+
+  surface.onKey(k => {
+    const st = KEY_OF[k.key]
+    if (st) return toggle(st)
+    if (rows.length === 0) return
+    if (k.key === 'up') move(sel - 1)
+    else if (k.key === 'down') move(sel + 1)
+    else if (k.key === 'pageup') move(sel - visible)
+    else if (k.key === 'pagedown') move(sel + visible)
+    else if (k.key === 'home') move(0)
+    else if (k.key === 'end') move(rows.length - 1)
+  })
+
+  surface.onPointer(p => {
+    if (p.type !== 'down' || p.y < 0) return
+    if (all.length > 0 && surface.rows > 0 && p.y === surface.rows - 3) {
+      const hit = spans.find(s => p.x >= s.from && p.x < s.to)
+      if (hit) toggle(hit.st)
+      return
+    }
+    let y = TOP_ROWS
+    for (let i = top; i < Math.min(rows.length, top + visible); i++) {
+      y += heightOf(i)
+      if (p.y < y) return surface.setState({ sel: i, top, on })
+    }
+  })
+
+  // Top right: the record count at the top of the list, '↑ n more' once scrolled.
+  // Under the last visible entry, right: '↓ n more' while entries remain below.
+  const topNote = all.length === 0 ? '' : top > 0 ? `↑ ${top} more` : `${rows.length} ${rows.length === 1 ? 'record' : 'records'}`
+  const below = Math.max(0, rows.length - (top + visible))
+  const bottomNote = below > 0 ? `↓ ${below} more` : ''
+
+  const footer =
+    all.length === 0 ? (
+      <Text color={DARK}>{clipEnd('Nothing blocked or failed this session.', width)}</Text>
+    ) : (
+      <Box flexDirection="column">
+        <Text> </Text>
+        <Box flexDirection="row">
+          {ORDER.map((st, i) => (
+            <Text key={st} color={on[st] ? COLOR[st] : DARK}>
+              {chips[i] + (i < ORDER.length - 1 ? '   ' : '')}
+            </Text>
+          ))}
+        </Box>
+        <Text color={DARK}>{clipEnd('↑/↓ scroll · d/f/a toggle', width)}</Text>
+        <Text color={DARK}>{clipEnd('Review with /guard-log-review', width)}</Text>
+      </Box>
+    )
+
+  return (
+    <Box flexDirection="column" height="100%">
+      <Box flexDirection="column" flexGrow={1}>
+        <Text color={BRIGHT}>{clipEnd(topNote, width).padStart(width)}</Text>
+        {all.length > 0 && rows.length === 0 ? (
+          <Text color={DARK}>{clipEnd('Nothing shown: turn a filter on below.', width)}</Text>
+        ) : null}
+        {rows.slice(top, top + visible).map((r, k) => {
+          const i = top + k
+          const mark = i === sel ? '> ' : '  '
+          return (
+            <Box key={`${r.time}-${i}`} flexDirection="column">
+              <Text> </Text>
+              <Box flexDirection="row">
+                <Text bold={i === sel}>{mark}</Text>
+                <Text color={COLOR[r.status]} bold>
+                  {r.status}
+                </Text>
+                <Text bold={i === sel}>{`  ${r.tool}`}</Text>
+                <Text color={i === sel ? BRIGHT : LIGHT}>{`  ${r.time}`}</Text>
+              </Box>
+              {(whys[i] ?? []).map((l, j) => (
+                <Text key={`w${j}`} color={LIGHT} wrap="truncate-end">
+                  {`    ${l}`}
+                </Text>
+              ))}
+              {(lines[i] ?? []).map((l, j) => (
+                <Text key={`c${j}`} color={DARK} wrap="truncate-end">
+                  {`    ${l}`}
+                </Text>
+              ))}
+            </Box>
+          )
+        })}
+        {bottomNote ? (
+          <Text color={BRIGHT}>{clipEnd(bottomNote, width).padStart(width)}</Text>
+        ) : null}
+      </Box>
+      {footer}
+    </Box>
+  )
+}
+
+export default Audit

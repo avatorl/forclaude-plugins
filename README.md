@@ -8,7 +8,7 @@ This is one marketplace, named `avatorl`. Add it once, then install whichever pl
 /plugin marketplace add avatorl/forclaude-plugins
 ```
 
-Both plugins are for Windows. Each has its own README with the full details and an MIT license.
+All three plugins are for Windows. Each has its own README with the full details and an MIT license.
 
 ---
 
@@ -87,6 +87,38 @@ You can choose what it shows by creating `~/.claude/claude-status-line.json`. Fo
 ```
 
 [Full details, all settings and how to uninstall →](plugins/status-line)
+
+---
+
+## side-pane
+
+**A live pane beside your chat that keeps track of what Claude is doing.**
+
+It opens when a session starts and updates as Claude works, with three tabs:
+
+- **Audit**: the tool calls that failed, were blocked, or made your guard hook ask you first. Click a checkbox, or press `d`, `f` or `a`, to choose which of those you see.
+- **Changes**: every file Claude has written or edited, with the lines added and removed. Press Enter to open one.
+- **Agents**: every subagent Claude launched, whether it's still running, and how long it took.
+
+You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane`.
+
+**Why you might want it:** in a long session, the important things (a blocked command, a file that changed, an agent still running) scroll out of sight. This keeps them in view.
+
+**Requirements**
+- Claude Code (a recent version)
+- For the Audit tab only: audit hooks that write `~/.claude/audit/YYYY-MM.log`. The other two tabs need nothing.
+
+**Install**
+
+```
+/plugin install side-pane@avatorl
+```
+
+Then restart Claude Code, or run `/reload-plugins`.
+
+Nothing leaves your computer. The plugin has no network access and sends no telemetry.
+
+[Full details →](plugins/side-pane)
 
 ---
 

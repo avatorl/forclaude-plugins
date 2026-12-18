@@ -1,0 +1,83 @@
+# side-pane
+
+**A live side pane for Claude Code, so the things that matter never scroll away in a long session.**
+
+It opens at the start of every session and updates as Claude works. It has three tabs:
+
+- **Audit** (shown first): the tool calls that failed, were blocked, or made your guard hook ask you first.
+- **Changes**: every file Claude has written or edited, with the lines added and removed.
+- **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
+
+Nothing leaves your computer: the plugin has no network access and sends no telemetry.
+
+## What you need
+
+- Claude Code with plugin support for side panes (a recent version)
+- For the **Audit** tab only: the `audit.py` and `guard.py` hooks that write `~/.claude/audit/YYYY-MM.log`. They are not part of this plugin. Without them the Audit tab is simply empty. The other two tabs need nothing.
+
+## Install
+
+```
+/plugin marketplace add avatorl/forclaude-plugins
+/plugin install side-pane@avatorl
+```
+
+Then restart Claude Code, or run `/reload-plugins`.
+
+## Opening and closing it
+
+- `/side-pane` opens the pane on Audit. `/side-pane changes` or `/side-pane agents` opens it on another tab. `/side-pane close` closes it.
+- Or just ask Claude: "open the Agents tab", "open side pane", "close pane". The plugin's `side-pane` skill does it for you.
+- Closing any tab with its X button closes the whole pane.
+
+Opening a tab asks for focus, and Claude Code refuses that while your prompt holds text. If you ask while typing, the pane opens but another tab may stay in front.
+
+Click anywhere in the pane to give it the keyboard (`Esc` hands it back). Up, down, PageUp, PageDown, Home and End move the selection.
+
+---
+
+## Technical details
+
+### Audit
+
+Newest first. Each entry shows the status, the tool, the time, the guard's reason (for `DENY` and `ASK`) and the command or file. Long reasons and commands wrap to at most 5 rows each.
+
+| Status | Meaning | Color |
+|---|---|---|
+| `DENY` | your guard blocked the call | red |
+| `FAIL` | the tool errored (the log has no error text, only that it failed) | orange |
+| `ASK` | your guard asked you before allowing it | blue |
+
+The footer has a checkbox per status. Click one, or press `d`, `f` or `a`, to show or hide it. `DENY` and `FAIL` are on at first. `ASK` is off because it is frequent. Toggling returns the list to the newest entry. The top right shows the record count, or `↑ N more` once you have scrolled. `↓ N more` appears under the last visible entry while more follow.
+
+The tab reads the monthly log `~/.claude/audit/YYYY-MM.log`, only the last 256 KB of it, only this session's lines, and up to 100 entries per status. It covers the tools your hooks log (Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit). While the tab is showing, it checks the log every 10 seconds and redraws when the log has grown. It does nothing while another tab is showing or the pane is closed.
+
+The footer's last line suggests `/guard-log-review`, a personal skill that explains blocked calls. It is not part of this plugin, so ignore it if you don't have it.
+
+### Changes
+
+Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. The newest change is on top.
+
+Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened. Programs and scripts (`.exe`, `.bat`, `.ps1`, `.js`, `.py` and similar) are shown in Explorer instead of being run.
+
+Only changes made through Claude's Write, Edit and NotebookEdit tools are tracked. Shell commands such as `mv`, `rm` or `sed -i` are not.
+
+### Agents
+
+Each subagent launched through the Agent tool is listed with its type, description, model and run time: `● running`, `✔ done`, `✘ failed` or `✘ denied`. The list keeps the last 50. While an agent is running and the tab is showing, it redraws every 5 seconds, and stops once none is running. A finished agent shows its run time only when the end is known: a foreground agent always, a background agent when the tab was showing as it stopped (accurate to about 5 seconds).
+
+### How it is built
+
+| File | What it does |
+|---|---|
+| `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill hook, the timer, and the data behind each tab |
+| `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse) |
+| `hooks/files.tsx` | The Changes list (a client module) |
+| `skills/side-pane/SKILL.md` | Lets Claude open or close the pane when you ask |
+| `types/index.d.ts` | Types for the saved Changes and Agents lists |
+
+Text that comes from outside the plugin (file paths, agent descriptions, audit log lines) has control characters replaced with spaces before it is drawn, so it cannot send terminal escape sequences.
+
+## License
+
+MIT

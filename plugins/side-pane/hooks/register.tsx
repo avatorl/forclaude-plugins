@@ -1,0 +1,479 @@
+// side-pane: a live side pane for Claude Code with three tabs (Audit, Changes,
+// Agents). This hooks module owns the data and the tab lifecycle; audit.tsx and
+// files.tsx are the surface modules that draw the interactive lists.
+import { atom, read, update } from 'claude-code'
+import type { Register } from 'claude-code'
+
+import type { AgentRun, ChangedFile } from '../types'
+
+const CHANGES = 'changes'
+const AUDIT = 'audit'
+const AGENTS = 'agents'
+// Tab ids (also the pane ids), and the pane background.
+const BG = '#000000'
+const TABS = [AUDIT, CHANGES, AGENTS]
+
+// Persisted lists behind the Changes and Agents tabs.
+const files = atom({ plugin: 'side-pane', key: 'files' } as const, [], {
+  shape: 'files-1',
+})
+const agents = atom({ plugin: 'side-pane', key: 'agents' } as const, [], {
+  shape: 'agents-1',
+})
+
+const MAX_AGENTS = 50
+let runCounter = 0
+
+// True while an agent may be running: set when an Agent call starts or returns,
+// cleared by the timer once none is running. Only then does the timer redraw
+// the Agents tab.
+let watching = false
+// Runs the timer has seen running in the engine's agent list, so it can tell a
+// background agent that has stopped from one that was never running.
+const bgSeen = new Set<string>()
+
+// The Agents tab refreshes every REFRESH_S seconds, so a time is rounded to that
+// step: anything finer would only be wrong a moment later.
+const REFRESH_S = 5
+
+const ago = (ms: number) => {
+  const s = Math.max(0, Math.round(ms / 1000 / REFRESH_S) * REFRESH_S)
+  if (s === 0) return `<${REFRESH_S}s`
+  return '~' + (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`)
+}
+
+// Text that came from outside this plugin (file paths, agent descriptions, the
+// audit log) is drawn in the terminal, so control characters, including the
+// escape that starts a terminal sequence, are replaced with spaces first.
+const clean = (s: unknown): string =>
+  typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim() : ''
+
+// Fit a string to `max` columns, ending with an ellipsis when it is cut.
+const clipEnd = (s: string, max: number) =>
+  max <= 0 ? '' : s.length <= max ? s : max === 1 ? '…' : s.slice(0, max - 1) + '…'
+
+// A path's file name and its folder.
+const split = (path: string) => {
+  const i = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
+  return { name: path.slice(i + 1), dir: i > 0 ? path.slice(0, i) : '' }
+}
+
+// Files that run when opened; Enter reveals these in Explorer instead.
+const RUNNABLE = /\.(exe|com|scr|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|jar|reg|cpl|dll|py|pyw)$/i
+
+// Number of lines in a string (0 for an empty or missing one).
+const lines = (s: unknown) => (typeof s === 'string' && s.length > 0 ? s.split('\n').length : 0)
+
+// Added/removed line counts from the tool's diff, else from its input.
+const delta = (ran: any, fallbackAdded: number, fallbackRemoved: number) => {
+  const patch = ran?.result?.structuredPatch
+  if (Array.isArray(patch) && patch.length > 0) {
+    let added = 0
+    let removed = 0
+    for (const h of patch)
+      for (const l of h.lines ?? []) {
+        if (typeof l !== 'string') continue
+        if (l.startsWith('+')) added++
+        else if (l.startsWith('-')) removed++
+      }
+    return { added, removed }
+  }
+  return { added: fallbackAdded, removed: fallbackRemoved }
+}
+
+// Newest change goes on top.
+const bump = (
+  list: readonly ChangedFile[],
+  path: string,
+  kind: ChangedFile['kind'],
+  d: { added: number; removed: number },
+): ChangedFile[] => {
+  const old = list.find(f => f.path === path)
+  const next: ChangedFile = {
+    path,
+    kind: old?.kind === 'new' ? 'new' : kind,
+    added: (old?.added ?? 0) + d.added,
+    removed: (old?.removed ?? 0) + d.removed,
+    at: Date.now(),
+  }
+  return [next, ...list.filter(f => f.path !== path)]
+}
+
+// The pane body's size, so the Client covers the whole pane (a click anywhere in
+// it gives it the keys) and can clip its lines to the width.
+const bodyCols = (e: unknown): number | undefined => {
+  const n = (e as any)?.props?.scroll?.bodyColumns ?? (e as any)?.props?.bodyColumns
+  return typeof n === 'number' && n > 0 ? n : undefined
+}
+
+const bodyRows = (e: unknown): number => {
+  const n = (e as any)?.props?.scroll?.bodyRows
+  return typeof n === 'number' && n > 0 ? n : 30
+}
+
+// The part of `$` that opens and closes panes.
+type CanOpen = {
+  ui: { open: (a: { id: string; title?: string; backgroundColor?: string; focus?: true }) => Promise<unknown> }
+}
+
+// Tabs follow the order they are opened in: Audit, Changes, Agents. The tab
+// asked for (Audit by default) is opened once more at the end, asking for focus,
+// so it is the tab that shows. Focus is only a request: it is refused while the
+// prompt holds text, in which case the tab that shows is whichever the surface
+// picks.
+const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [CHANGES]: 'Changes', [AGENTS]: 'Agents' }
+
+const openPanes = async ($: CanOpen, focusId: string = AUDIT) => {
+  for (const id of TABS) await $.ui.open({ id, title: TITLES[id], backgroundColor: BG })
+  await $.ui.open({ id: focusId, title: TITLES[focusId], backgroundColor: BG, focus: true })
+}
+
+// Close every tab, which closes the whole pane.
+const closePanes = async ($: CanOpen & { ui: { close: (a: { id: string }) => Promise<void> } }) => {
+  for (const id of TABS) await $.ui.close({ id }).catch(() => undefined)
+}
+
+// True when a request (a command argument, or the skill's) asks to close.
+const wantsClose = (text: string) => /\bclose\b/i.test(text)
+
+// Which tab a request names ("audit", "Changes tab", "agents"); Audit when none.
+const tabFor = (text: string): string => {
+  const t = text.toLowerCase()
+  if (/\bchanges?\b/.test(t)) return CHANGES
+  if (/\bagents?\b/.test(t)) return AGENTS
+  return AUDIT
+}
+
+// --- Audit tab: reads the audit log written by ~/.claude/hooks/audit.py and
+// guard.py (one tab-separated line per action: time, session id, ok|FAIL|DENY|ASK,
+// tool, folder, command or file, tool_use_id, and for guard lines "# reason").
+type AuditEvent = { time: string; status: 'FAIL' | 'DENY' | 'ASK'; tool: string; what: string; why: string }
+
+// Only the end of the log is read: a month's log can be large.
+const TAIL_BYTES = 256 * 1024
+const MAX_AUDIT = 100 // per status, so frequent ASK lines cannot push out DENY ones
+
+// This month's audit log: ~/.claude/audit/YYYY-MM.log.
+const auditPath = async ($: any): Promise<string | undefined> => {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (!home) return undefined
+  const d = new Date()
+  const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  return `${home}/.claude/audit/${month}.log`
+}
+
+// This session's failed, blocked or asked-about calls, newest first. Empty when the log is
+// missing: the tab then says there is nothing to show.
+const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
+  try {
+    const path = await auditPath($)
+    if (!path) return []
+    const { size } = await $.fs.stat(path)
+    const offset = Math.max(0, size - TAIL_BYTES)
+    const text: string = await $.fs.read(path, { offset, length: size - offset })
+    const session = await $.session.id()
+    const out: AuditEvent[] = []
+    const all = text.split('\n')
+    if (offset > 0) all.shift() // the first line of a tail may be cut
+    for (const line of all) {
+      const f = line.replace(/\r$/, '').split('\t')
+      if (f.length < 6 || f[1] !== session || (f[2] !== 'FAIL' && f[2] !== 'DENY' && f[2] !== 'ASK')) continue
+      out.push({
+        time: (f[0] ?? '').slice(11, 19),
+        status: f[2],
+        tool: clean(f[3]),
+        what: clean(f[5]),
+        why: clean((f[7] ?? '').replace(/^#\s*/, '')),
+      })
+    }
+    const seen = { FAIL: 0, DENY: 0, ASK: 0 }
+    return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
+  } catch {
+    return []
+  }
+}
+
+export const register: Register = on => {
+  // At session start: register /side-pane, open the pane, and start the timer.
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|changes|agents|close]' })
+    void openPanes($)
+
+    // One timer, every 5 s, that works only for the tab being shown:
+    // - Audit (every other tick, so every 10 s): the log is written by other
+    //   hooks, so look at its size and redraw when it grew.
+    // - Agents (every tick): while an agent may be running (`watching`), redraw so
+    //   its status and timer stay current; when none is running any more, redraw
+    //   once more and stop until the next agent starts.
+    // With another tab showing, or the pane closed, it does nothing.
+    let seen = -1
+    let tick = 0
+    $.clock.every(5000, async () => {
+      tick++
+      const open: readonly any[] = await $.ui.panes().catch(() => [])
+      const shown = (id: string) => open.some(p => p.id === id && p.isShown)
+      let redraw = false
+
+      if (tick % 2 === 0 && shown(AUDIT)) {
+        try {
+          const path = await auditPath($)
+          if (path) {
+            const { size } = await $.fs.stat(path)
+            if (size !== seen) {
+              seen = size
+              redraw = true
+            }
+          }
+        } catch {
+          // no log yet
+        }
+      }
+
+      if (watching && shown(AGENTS)) {
+        try {
+          const stored = await read($, agents)
+          const live: any[] = await $.agent.list()
+          let running = false
+          const stopped = new Set<string>()
+          for (const a of stored) {
+            if (!a.agentId) {
+              if (a.status === 'running') running = true // its Agent call has not returned yet
+              continue
+            }
+            const info = live.find(i => i.id === a.agentId)
+            if (info?.taskStatus === 'running') {
+              running = true
+              bgSeen.add(a.id)
+            } else if (bgSeen.has(a.id)) {
+              stopped.add(a.id) // seen running, now stopped: this is its end (to about 5 s)
+              bgSeen.delete(a.id)
+            }
+          }
+          if (stopped.size > 0) {
+            const now = Date.now()
+            await update($, agents, l => l.map(a => (stopped.has(a.id) ? { ...a, endedAt: now, endKnown: true } : a)))
+          }
+          if (!running) watching = false
+          redraw = true
+        } catch {
+          watching = false // the engine's agent list is unavailable
+        }
+      }
+
+      if (redraw) $.ui.invalidate('ui.render')
+    })
+    return next(e)
+  })
+
+  // The person's close mark (X) or close key on one of our tabs closes the whole
+  // pane: the other tabs are closed with it. Closes made by this plugin do not
+  // repeat it.
+  on('ui.close', async ($, e, next) => {
+    if (e.origin.kind === 'person' && TABS.includes(e.id)) {
+      for (const id of TABS) if (id !== e.id) await $.ui.close({ id }).catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  // /side-pane [audit|changes|agents|close]
+  on('command.run', { command: 'side-pane' }, async ($, e) => {
+    if (wantsClose(e.args)) {
+      await closePanes($)
+      return { text: 'Side pane closed.' }
+    }
+    const id = tabFor(e.args)
+    await openPanes($, id)
+    return { text: `Side pane opened on ${TITLES[id]}.` }
+  })
+
+  // The side-pane skill: Claude calls it when the person asks for the pane or a
+  // tab. Opening happens here, as the skill is read; Claude only reports it.
+  on('skill.prompt', async ($, e, next) => {
+    if (e.pluginName !== 'side-pane' || !/(^|:)side-pane$/.test(e.skill)) return next(e)
+    const asked = /Requested tab:([^\n]*)/.exec(e.text)?.[1] ?? ''
+    if (wantsClose(asked)) {
+      await closePanes($)
+      return { text: 'The side pane is now closed. Tell the user so in one short line.' }
+    }
+    const id = tabFor(asked)
+    await openPanes($, id)
+    return { text: `The side pane is now open on its ${TITLES[id]} tab. Tell the user so in one short line.` }
+  })
+
+  // Agents tab: every subagent Claude launches, running then done or failed.
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const id = `${Date.now()}-${runCounter++}`
+    const run: AgentRun = {
+      id,
+      type: clean(e.subagent_type) || 'agent',
+      description: clean(e.description),
+      status: 'running',
+      model: e.model,
+      startedAt: Date.now(),
+    }
+    watching = true
+    await update($, agents, l => [run, ...l].slice(0, MAX_AGENTS))
+    const ran = await next(e)
+    watching = true // a background agent is still running after the call returns
+    const status: AgentRun['status'] = ran.deny !== undefined ? 'denied' : ran.isError ? 'failed' : 'done'
+    const agentId = (ran as any).result?.agentId
+    // A background agent is still running when its call returns; then the return
+    // is only a hand-off, so its end is not known yet (the timer notes it later).
+    let isBackground = false
+    if (typeof agentId === 'string') {
+      const live: any[] = await $.agent.list().catch(() => [])
+      isBackground = live.some(i => i.id === agentId && i.taskStatus === 'running')
+      if (isBackground) bgSeen.add(id)
+    }
+    await update($, agents, l =>
+      l.map(a =>
+        a.id === id
+          ? { ...a, status, agentId: typeof agentId === 'string' ? agentId : a.agentId, endedAt: Date.now(), endKnown: !isBackground }
+          : a,
+      ),
+    )
+    return ran
+  })
+
+  // Draw the Agents tab (a plain list; the timer redraws it while one runs).
+  on('ui.render', { component: 'Pane', requestId: AGENTS }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    // Usable columns: the pane body, less 4 so a full row never reaches the edge
+    // or the scrollbar and wraps.
+    const width = Math.max(16, (bodyCols(e) ?? 40) - 4)
+    const stored = await read($, agents)
+    // The engine knows each agent's real model and live status, which a
+    // background agent's hand-off does not tell us. Fall back to what we stored.
+    const live: any[] = await $.agent.list().catch(() => [])
+    const list = stored.map((a): AgentRun & { shownModel?: string; end?: number } => {
+      const info = a.agentId ? live.find(i => i.id === a.agentId) : undefined
+      let status = a.status
+      if (info?.taskStatus === 'running') status = 'running'
+      else if (info?.taskStatus === 'failed' || info?.taskStatus === 'killed') status = 'failed'
+      // A running agent shows its elapsed time (its start is exact). A finished one
+      // shows a time only when its end is known; otherwise none.
+      const end = status === 'running' ? undefined : a.endKnown ? a.endedAt : undefined
+      return { ...a, status, end, shownModel: info?.model ?? a.model }
+    })
+    const running = list.filter(a => a.status === 'running').length
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="column" overflowY="scroll">
+          {list.length === 0 ? <Text color="#5c5c5c">No agents launched yet.</Text> : null}
+          {list.map(a => {
+            // One row: status and duration always fit; the type, then the model,
+            // take what room is left and are shortened or dropped. No duration
+            // for a finished run whose end is not known.
+            const status = a.status === 'running' ? '● running' : a.status === 'done' ? '✔ done' : `✘ ${a.status}`
+            const dur = a.status === 'running' || a.end !== undefined ? ago((a.end ?? Date.now()) - a.startedAt) : ''
+            const model = a.shownModel ? a.shownModel.replace(/^claude-/, '') : ''
+            let room = width - status.length - (dur ? 2 + dur.length : 0)
+            const typeText = room >= 6 ? clipEnd(a.type, room - 2) : ''
+            if (typeText) room -= typeText.length + 2
+            const modelText = model && room >= 6 ? clipEnd(model, room - 2) : ''
+            return (
+              <Box key={a.id} flexDirection="column">
+                <Text> </Text>
+                <Box flexDirection="row">
+                  <Text
+                    bold
+                    color={a.status === 'running' ? '#ffd43b' : a.status === 'done' ? 'green' : '#ff6b6b'}
+                  >
+                    {status}
+                  </Text>
+                  {typeText ? <Text>{`  ${typeText}`}</Text> : null}
+                  {modelText ? <Text color="#b1b9f9">{`  ${modelText}`}</Text> : null}
+                  {dur ? <Text color="#8a8a8a">{`  ${dur}`}</Text> : null}
+                </Box>
+                <Text color="#5c5c5c" wrap="truncate-end">{`  ${clipEnd(a.description, width - 2)}`}</Text>
+              </Box>
+            )
+          })}
+        </Box>
+        <Text color="#5c5c5c">{list.length === 0 ? '' : `${list.length} agents · ${running} running`}</Text>
+      </Box>
+    )
+  })
+
+  // Draw the Audit tab: the list itself is the client module audit.tsx.
+  on('ui.render', { component: 'Pane', requestId: AUDIT }, async ($, e) => {
+    const els = $.ui.resolve(e)
+    const { Box, Text } = els
+    if (!('Client' in els)) return <Text dimColor>The audit list needs the terminal or desktop app.</Text>
+    const { Client } = els
+    const rows = await readAuditEvents($)
+    return (
+      <Box flexDirection="column">
+        <Client key="audit" module="./audit.tsx" props={{ rows, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+      </Box>
+    )
+  })
+
+  // Changes tab: track the files Claude writes or edits.
+  on('tool.call', { tool: 'Write' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError) {
+      const kind = (ran as any).result?.type === 'create' ? 'new' : 'edited'
+      const d = delta(ran, lines(e.content), 0)
+      await update($, files, l => bump(l, e.file_path, kind, d))
+    }
+    return ran
+  })
+
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError) {
+      const d = delta(ran, lines(e.new_string), lines(e.old_string))
+      await update($, files, l => bump(l, e.file_path, 'edited', d))
+    }
+    return ran
+  })
+
+  on('tool.call', { tool: 'NotebookEdit' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny === undefined && !ran.isError)
+      await update($, files, l => bump(l, e.notebook_path, 'edited', { added: lines(e.new_source), removed: 0 }))
+    return ran
+  })
+
+  // The Files client posts { open: path } on Enter. Only a file Claude changed
+  // this session is opened. A program or script (which Claude may have just
+  // written) is shown in Explorer instead of being run.
+  on('ui.message', async ($, e, next) => {
+    const data = e.data as { open?: unknown } | null
+    if (e.element === 'files' && typeof data?.open === 'string') {
+      const path = data.open
+      const known = (await read($, files)).some(f => f.path === path)
+      if (known) {
+        const args = RUNNABLE.test(path) ? [`/select,${path}`] : [path]
+        await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
+      }
+      return {}
+    }
+    return next(e)
+  })
+
+  // Draw the Changes tab: the list itself is the client module files.tsx.
+  on('ui.render', { component: 'Pane', requestId: CHANGES }, async ($, e) => {
+    const els = $.ui.resolve(e)
+    const { Box, Text } = els
+    if (!('Client' in els)) return <Text dimColor>The changed-files list needs the terminal or desktop app.</Text>
+    const { Client } = els
+    const list = await read($, files)
+    const rows = [...list]
+      .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+      .map(f => ({
+        name: clean(split(f.path).name),
+        dir: clean(split(f.path).dir),
+        path: f.path,
+        kind: f.kind,
+        added: f.added ?? 0,
+        removed: f.removed ?? 0,
+      }))
+    return (
+      <Box flexDirection="column">
+        <Client key="files" module="./files.tsx" props={{ rows, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+      </Box>
+    )
+  })
+}
