@@ -58,10 +58,14 @@ $stateFull  = [IO.Path]::GetFullPath($StateDir).TrimEnd('\') + '\'
 
 function Test-HintsOff { return (Test-Path -LiteralPath $hintsOffPath) }
 
+# Title shown on the pane's top row: "Image viewer v<version>" (version from plugin.json).
+$viewerVersion = ''
+try { $viewerVersion = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '.claude-plugin\plugin.json') | ConvertFrom-Json).version } catch {}
+
 function Get-FooterRows {
   # Rows kept free below the images: two blank lines + the status row, plus the three
   # key-hint rows unless the user switched them off ("show_image.py --footer off").
-  if (Test-HintsOff) { return 3 } else { return 6 }
+  if (Test-HintsOff) { return 4 } else { return 7 }   # +1: the title row at the top
 }
 
 function Get-Printable([string]$text) {
@@ -275,7 +279,8 @@ function Draw {
   $used  = Get-FooterRows         # rows taken so far: the footer's are reserved up front
   $shown = $script:top - 1
   $out   = [Console]::Out
-  $row   = 1                      # screen row (1-based) where the next image starts
+  $row   = 2                      # screen row (1-based) where the next image starts (row 1 = title)
+  $out.Write("${e}[90mavatorl's image viewer v${viewerVersion}${e}[0m`r`n")
   if ($n -eq 0) { $out.Write("${e}[90mNo images yet${e}[0m`r`n") }
   for ($i = $script:top; $i -lt $n; $i++) {
     $it = $list[$i]
@@ -319,7 +324,11 @@ function Draw {
   #   up down PgUp PgDn Home End
   #   1-9 open | Enter open [14]
   #   Del delete [14] | ^C close
-  $out.Write("`r`n`r`n")                       # two blank lines above the footer
+  # Pin the footer to the bottom of the pane: its last row is the pane's last row, whatever
+  # the images above it are (1 row with hints off, 4 rows with hints on).
+  if ($hintsOff) { $footerH = 1 } else { $footerH = 4 }
+  $footerRow = [Math]::Max(1, $rows - $footerH + 1)
+  $out.Write("${e}[${footerRow};1H")
   $dim = "${e}[90m"; $key = "${e}[38;5;248m"; $off = "${e}[0m"
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) {
