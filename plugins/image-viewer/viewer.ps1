@@ -275,7 +275,7 @@ function Draw {
     $out.Write("${dim}0 of 0${off}`r`n")
   }
   $out.Write("${key}$arrows PgUp PgDn Home End${off}`r`n")
-  if ($n -gt 0) { $openSel = " ${e}[${selColor}m[$($script:sel + 1)]" } else { $openSel = '' }
+  if ($n -gt 0) { $openSel = " [$($script:sel + 1)]" } else { $openSel = '' }
   $out.Write("${key}1-9${dim} open | ${key}Enter${dim} open${openSel}${off}`r`n")
   $out.Write("${key}Del${dim} ${red}delete${dim} | ${key}^C${dim} close${off}")
 }
