@@ -203,7 +203,7 @@ function Draw {
   $out.Write("`r`n")
   if ($n -gt 0) { $range = "$($script:top + 1)-$($shown + 1) of $n" } else { $range = '0 of 0' }
   $out.Write("${e}[90m$range | PgUp PgDn scroll${e}[0m`r`n")
-  $out.Write("${e}[90m1-9 view | Ctrl+C close${e}[0m")
+  $out.Write("${e}[90m1-9 open top nine | Ctrl+C close${e}[0m")
 }
 
 # --- main loop ------------------------------------------------------------------------

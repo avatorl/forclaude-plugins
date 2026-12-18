@@ -15,8 +15,8 @@ your conversation:
 - **Ask to see any image file**: "show me `screenshot.png`".
 
 Under each image you'll see its number and name, like `[1] photo.png`. The colour tells
-you how it got there: **green** for images you pasted, **blue** for images Claude shows you. The pane keeps the
-last 9 images, newest on top, and your typing stays in Claude's pane.
+you how it got there: **green** for images you pasted, **blue** for images Claude shows you. The pane keeps
+every image of the session, newest on top (scroll for older ones; keys 1-9 open the top nine), and your typing stays in Claude's pane.
 
 Nothing leaves your computer: no network access, no telemetry.
 
@@ -50,7 +50,7 @@ In the pane:
 | Mouse wheel, or ↑ ↓ | scroll through the images |
 | PgDn / PgUp, or Space / B | jump three images down / up |
 | Home / End | go to the first / last image |
-| 1–9 | open that image full size in your image viewer |
+| 1–9 | open the top nine images (1 to 9) full size; for older ones, Ctrl+Click the name |
 | Ctrl+Click a name | open that image full size |
 | Ctrl+C | close the pane (or ask Claude to close it) |
 
