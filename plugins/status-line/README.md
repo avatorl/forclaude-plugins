@@ -1,6 +1,6 @@
 # Claude Code Status Line
 
-Version **1.5.0** is a dependency-free PowerShell 7+ status line for Claude Code on Windows, installable as a Claude Code plugin. It renders Claude Code's status JSON as up to five ANSI-colored lines with model, context usage, session token totals, time and cost, workspace, Git state, and rate limits with a pace calendar.
+Version **1.5.1** is a dependency-free PowerShell 7+ status line for Claude Code on Windows, installable as a Claude Code plugin. It renders Claude Code's status JSON as up to five ANSI-colored lines with model, context usage, session token totals, time and cost, workspace, Git state, and rate limits with a pace calendar.
 
 ## Display
 
@@ -77,7 +77,7 @@ The layout arrays put segments on lines. Remove, reorder, or move segment names 
 $Line1Layout = @('model', 'mode', 'context_bar', 'tokens', 'duration', 'cost')
 $Line2Layout = @('path', 'added_dirs', 'session_name', 'lines_changed')
 $Line3Layout = @('repo_name', 'git_sync', 'git_detail')
-$Line4Layout = @('rate_limits')   # add 'version' to show the Claude Code version
+$Line4Layout = @('rate_limits', 'statusline_version')   # add 'version' to show the Claude Code version
 ```
 
 Other settings:
@@ -127,6 +127,7 @@ When no width is available (for example when you run the script by hand with pip
 | `git_sync` | Upstream sync state: `● synced`, `○ synced dirty`, `○ ahead 2`, `○ behind 1`, `○ diverged 1/3`, `○ no upstream` |
 | `git_detail` | Branch and staged, unstaged, untracked, or conflicted file counts |
 | `rate_limits` | 5-hour and 7-day usage with a pace calendar and reset time; see [Rate limits](#rate-limits) |
+| `statusline_version` | This status line's own version, dim (`status line v1.5.1`); last on the bottom row by default |
 | `version` | Not in the default layout. Claude Code version, dim (`v2.1.351`) |
 
 ### Context bar

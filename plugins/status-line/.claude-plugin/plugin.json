@@ -1,6 +1,6 @@
 {
   "name": "status-line",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Multi-line PowerShell status line for Claude Code on Windows: context bar, session tokens, time and cost, Git state, and rate limits with a pace calendar.",
   "author": { "name": "avatorl" },
   "repository": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/status-line",

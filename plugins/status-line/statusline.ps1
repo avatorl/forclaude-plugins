@@ -1,9 +1,12 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.5.0
+# Version: 1.5.1
 #
 # Claude Code pipes a JSON status payload to stdin on every refresh; this script
 # renders it as up to five ANSI-colored lines. Each line is a list of segment names
 # (see Resolve-Segment); segments with no data are skipped.
+
+# This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
+$script:StatuslineVersion = '1.5.1'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -16,7 +19,7 @@ $ProgressPreference = 'SilentlyContinue'
 $Line1Layout = @('model', 'mode', 'context_bar', 'tokens', 'duration', 'cost')
 $Line2Layout = @('path', 'added_dirs', 'session_name', 'lines_changed')
 $Line3Layout = @('repo_name', 'git_sync', 'git_detail')
-$Line4Layout = @('rate_limits')   # add 'version' to show the Claude Code version
+$Line4Layout = @('rate_limits', 'statusline_version')   # add 'version' to show the Claude Code version
 $Line5Layout = @()
 
 # $true prefixes groups with "Tokens:", "Time:" and "Usage:".
@@ -1223,6 +1226,7 @@ function Resolve-Segment([string]$Name, $Payload, $GitSnapshot, [string]$Workspa
         'cost' { return Get-CostSegment $Payload }
         'rate_limits' { return Get-RateLimitSegment $Payload }
         'mode' { return Get-ModeSegment $Payload }
+        'statusline_version' { return "$($script:Dim)status line v$($script:StatuslineVersion)$($script:Reset)" }
         'version' {
             $version = Get-SafeText (Get-Field $Payload 'version')
             if ($version) { return "$($script:Dim)v$version$($script:Reset)" }
