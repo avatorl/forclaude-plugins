@@ -270,7 +270,7 @@ function Draw {
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) {
     $selIt = $list[$script:sel]
-    if ($selIt.source -eq 'user') { $selColor = '32' } else { $selColor = '94' }
+    if ($selIt.source -eq 'user') { $selColor = '92' } else { $selColor = '96' }   # same as the selected caption
     $label = 'selected: '
     $plainText = "$($script:top + 1)-$($shown + 1) of $n | ${label}[$($script:sel + 1)]"
     if ($plainText.Length -gt [Console]::WindowWidth) { $label = '' }     # three-digit numbers: drop the word
