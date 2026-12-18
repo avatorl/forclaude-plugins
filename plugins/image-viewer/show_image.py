@@ -11,6 +11,7 @@ Usage:
     python show_image.py --close                         close the pane
     python show_image.py --clear                         empty the stack
     python show_image.py --selected                      print the image selected in the pane
+    python show_image.py --list                          print every image in the pane, #1 = newest
 
 Behaviour:
     * Up to MAX_ITEMS (100) images, newest on top as #1; the oldest falls off when a new
@@ -426,6 +427,14 @@ def cmd_selected(_: argparse.Namespace) -> str:
     raise ShowImageError(f"selected image #{number} is no longer in the stack")
 
 
+def cmd_list(_: argparse.Namespace) -> str:
+    """List the pane's images (#1 is the newest) with their full paths."""
+    items = load_items()
+    if not items:
+        return "the pane has no images"
+    return "\n".join(f"#{i} {it.get('name', '')} ({it.get('src', '')})" for i, it in enumerate(items, 1))
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Show images in a Windows Terminal side pane.")
     ap.add_argument("image", nargs="?", help="image file to add as #1")
@@ -434,6 +443,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     group.add_argument("--close", action="store_true", help="close the pane")
     group.add_argument("--clear", action="store_true", help="remove all images from the stack")
     group.add_argument("--selected", action="store_true", help="print the image currently selected in the pane")
+    group.add_argument("--list", action="store_true", help="print every image in the pane, #1 = newest")
     ap.add_argument("--name", default=None, help="caption to show instead of the file name")
     ap.add_argument("--source", choices=("user", "agent"), default="agent",
                     help="who added it, shown by the colour of its caption: user (green: a pasted image) or agent (blue: shown by Claude)")
@@ -442,8 +452,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--size", type=float, default=0.2, help="pane width as a fraction of the window")
     ap.add_argument("--window", action="store_true", help="open a new window instead of a split pane")
     a = ap.parse_args(argv)
-    if bool(a.image) == (a.open or a.close or a.clear or a.selected):
-        ap.error("give either an image path or one of --open / --close / --clear / --selected")
+    if bool(a.image) == (a.open or a.close or a.clear or a.selected or a.list):
+        ap.error("give either an image path or one of --open / --close / --clear / --selected / --list")
     if not 16 <= a.max_width <= 2000 or not 16 <= a.max_height <= 2000:
         ap.error("--max-width and --max-height must be between 16 and 2000")
     if not 0.05 <= a.size <= 0.9:
@@ -459,6 +469,8 @@ def main(argv: list[str]) -> int:
             msg = cmd_close(a)
         elif a.clear:
             msg = cmd_clear(a)
+        elif a.list:
+            msg = cmd_list(a)
         elif a.selected:
             msg = cmd_selected(a)
         elif a.open:

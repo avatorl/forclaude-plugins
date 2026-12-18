@@ -1,6 +1,6 @@
 ---
 name: show-image
-description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane, or asks which image is selected in the pane (or refers to "the selected image" / "this one"). Pasted images are shown automatically, so not for those.
+description: Show an image to the user in a Windows Terminal side pane, because Claude Code cannot draw images in the chat. Use when Claude has made or changed an image the user should look at (chart, plot, rendered page or design, edited photo, diagram, result screenshot) and wants them to review, confirm or choose; when the user asks to see, show, view or display an image file; or when the user asks to open, close or clear the image pane. Also use when the prompt refers to the pane's images by position: "the selected image", "the highlighted image", "the image in the pane", "the most recent / latest / newest image" (in the pane). Do not use for other uses of "this" or "that one". Pasted images are shown automatically, so not for those.
 allowed-tools: Bash(python "${CLAUDE_PLUGIN_ROOT}/show_image.py":*)
 ---
 
@@ -41,6 +41,7 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 | Close the pane | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --close` |
 | Remove all images | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --clear` |
 | Find out which image the user has selected in the pane | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --selected` |
+| List the images in the pane (#1 = newest) | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --list` |
 
 - Always use `--source agent`, also when the user asked to see a file. `--source user`
   (green) is only for pasted images; the hook adds those.
@@ -51,13 +52,21 @@ Run with the Bash tool, exactly as written, with the image path in double quotes
 - Options, only if the user asks: `--size 0.3` (pane width as a fraction of the window),
   `--max-width` / `--max-height` (pixels), `--window` (separate window instead of a pane).
 
-## The selected image
+## Images the user points at in the pane
 
-The user moves a selection (a bold `>` before the caption) with the arrow keys or the mouse
-wheel. The first image is NOT always the selected one. When the user asks which image is
-selected, or refers to "the selected one" / "this image", run `--selected`: it prints the
-number, name and full path. Read that file (with the Read tool) if you need to look at it.
-Never guess from #1, and run it again each time you are asked, because the selection changes.
+Use this ONLY when the prompt clearly refers to the pane's images, with words like
+"the selected image", "the highlighted image", "the image in the pane", or "the most
+recent / latest / newest image". Do not use it for vague words like "this" or "that one",
+and do nothing if the prompt is not about an image in the pane: it costs nothing to skip.
+
+| The user says | Run | Meaning |
+|---|---|---|
+| selected / highlighted image, "the one I picked" | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --selected` | The image marked with a bold `>` in the pane. The user moves it with the arrow keys or mouse wheel, so it is NOT always #1. Ask again each time. |
+| most recent / latest / newest image | `python "${CLAUDE_PLUGIN_ROOT}/show_image.py" --list` | #1 is the newest image: use the first line. |
+| an image by number ("image 3") | `--list` | Use the line with that number. |
+
+Both print the number, name and full path. Read the file with the Read tool if you need to
+look at it. Never guess the image from memory or assume it is #1.
 
 ## After showing
 
