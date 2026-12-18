@@ -262,7 +262,7 @@ function Draw {
   #   1-9 or Enter open
   #   Del delete | ^C close
   $out.Write("`r`n")
-  $dim = "${e}[90m"; $key = "${e}[37m"; $red = "${e}[31m"; $off = "${e}[0m"
+  $dim = "${e}[90m"; $key = "${e}[38;5;248m"; $red = "${e}[31m"; $off = "${e}[0m"
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
   if ($n -gt 0) {
     $selIt = $list[$script:sel]
