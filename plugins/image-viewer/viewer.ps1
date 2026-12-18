@@ -259,7 +259,7 @@ function Draw {
   # descriptions dark grey, the word "delete" red, the selected number green (pasted) or blue (agent):
   #   13-15 of 26 | selected: [14]
   #   up down PgUp PgDn Home End
-  #   1-9 or Enter open
+  #   1-9 open | Enter open [14]
   #   Del delete | ^C close
   $out.Write("`r`n")
   $dim = "${e}[90m"; $key = "${e}[38;5;248m"; $red = "${e}[31m"; $off = "${e}[0m"
@@ -275,7 +275,8 @@ function Draw {
     $out.Write("${dim}0 of 0${off}`r`n")
   }
   $out.Write("${key}$arrows PgUp PgDn Home End${off}`r`n")
-  $out.Write("${key}1-9${dim} or ${key}Enter${dim} open${off}`r`n")
+  if ($n -gt 0) { $openSel = " ${e}[${selColor}m[$($script:sel + 1)]" } else { $openSel = '' }
+  $out.Write("${key}1-9${dim} open | ${key}Enter${dim} open${openSel}${off}`r`n")
   $out.Write("${key}Del${dim} ${red}delete${dim} | ${key}^C${dim} close${off}")
 }
 
