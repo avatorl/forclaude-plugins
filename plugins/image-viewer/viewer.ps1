@@ -255,13 +255,24 @@ function Draw {
     $row = $capRow + 1
     $shown = $i
   }
-  # Footer, dark grey, after a blank line: the selection, then the keys.
+  # Footer, dark grey, after a blank line (3 rows, kept within 29 columns for the default pane):
+  #   13-15 of 26 | selected: [14]     the selected number is green (pasted) or blue (agent)
+  #   up down PgUp PgDn Home End
+  #   1-9 open | Del | ^C close        Del is red
   $out.Write("`r`n")
   $arrows = "$([char]0x2191) $([char]0x2193)"    # up and down arrow characters (file stays ASCII)
-  if ($n -gt 0) { $range = "$($script:top + 1)-$($shown + 1) of $n | selected: $($script:sel + 1)" } else { $range = '0 of 0' }
-  $out.Write("${e}[90m$range${e}[0m`r`n")
-  $out.Write("${e}[90m$arrows PgUp PgDn${e}[0m`r`n")
-  $out.Write("${e}[90m1-9 open | Ctrl+C close | Del remove${e}[0m")
+  if ($n -gt 0) {
+    $selIt = $list[$script:sel]
+    if ($selIt.source -eq 'user') { $selColor = '32' } else { $selColor = '94' }
+    $label = 'selected: '
+    $plainText = "$($script:top + 1)-$($shown + 1) of $n | ${label}[$($script:sel + 1)]"
+    if ($plainText.Length -gt [Console]::WindowWidth) { $label = '' }     # three-digit numbers: drop the word
+    $out.Write("${e}[90m$($script:top + 1)-$($shown + 1) of $n | ${label}${e}[${selColor}m[$($script:sel + 1)]${e}[0m`r`n")
+  } else {
+    $out.Write("${e}[90m0 of 0${e}[0m`r`n")
+  }
+  $out.Write("${e}[90m$arrows PgUp PgDn Home End${e}[0m`r`n")
+  $out.Write("${e}[90m1-9 open | ${e}[31mDel${e}[90m | ^C close${e}[0m")
 }
 
 # --- main loop ------------------------------------------------------------------------
