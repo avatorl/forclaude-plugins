@@ -20,6 +20,9 @@ $targetDirectory = Join-Path $basePath 'claude-status-line\bin'
 $files = @('statusline.ps1', 'statusline.cmd')
 
 # Copies the scripts into the stable folder, skipping files that are already identical.
+# Each file is copied to a temporary name first and then renamed over the old one, so a
+# status line refresh running at that moment reads either the old or the new script,
+# never a half-written one.
 function Copy-StatusLineFiles {
     if (-not (Test-Path -LiteralPath $targetDirectory)) {
         New-Item -ItemType Directory -Path $targetDirectory -Force | Out-Null
@@ -28,7 +31,13 @@ function Copy-StatusLineFiles {
         $source = Join-Path $sourceDirectory $file
         $target = Join-Path $targetDirectory $file
         if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $target).Hash) { continue }
-        Copy-Item -LiteralPath $source -Destination $target -Force
+        $temporary = "$target.$PID.tmp"
+        try {
+            Copy-Item -LiteralPath $source -Destination $temporary -Force
+            [System.IO.File]::Move($temporary, $target, $true)
+        } finally {
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 
@@ -56,7 +65,12 @@ $settings = [pscustomobject]@{}
 if (Test-Path -LiteralPath $settingsPath) {
     $raw = Get-Content -Raw -LiteralPath $settingsPath
     if (-not [string]::IsNullOrWhiteSpace($raw)) {
-        try { $settings = $raw | ConvertFrom-Json -ErrorAction Stop } catch {
+        # -DateKind String keeps date-like strings exactly as written (by default
+        # PowerShell would turn them into dates and write them back reformatted).
+        try {
+            $settings = $raw | ConvertFrom-Json -DateKind String -ErrorAction Stop
+            if ($settings -isnot [System.Management.Automation.PSCustomObject]) { throw 'settings.json is not a JSON object' }
+        } catch {
             Write-Output "Could not parse $settingsPath, so it was not changed. Add this to it yourself:"
             Write-Output "  `"statusLine`": { `"type`": `"command`", `"command`": $(ConvertTo-Json $command) }"
             exit 1
@@ -81,9 +95,13 @@ if ($existing -and $null -ne $existing.Value.padding) { $statusLine.padding = $e
 if ($existing) { $existing.Value = [pscustomobject]$statusLine }
 else { $settings | Add-Member -NotePropertyName 'statusLine' -NotePropertyValue ([pscustomobject]$statusLine) }
 
+# Written to a temporary file first and then renamed over settings.json, so Claude Code
+# never reads a half-written settings file.
 New-Item -ItemType Directory -Path (Split-Path -Parent $settingsPath) -Force | Out-Null
 $json = $settings | ConvertTo-Json -Depth 100
-[System.IO.File]::WriteAllText($settingsPath, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+$temporarySettings = "$settingsPath.$PID.tmp"
+[System.IO.File]::WriteAllText($temporarySettings, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::Move($temporarySettings, $settingsPath, $true)
 
 Write-Output "Installed: statusLine runs $scriptPath"
 if ($previousCommand) { Write-Output "Replaced the previous status line command: $previousCommand" }

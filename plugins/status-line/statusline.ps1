@@ -1,12 +1,37 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.5.1
+# Version: 1.6.0
 #
-# Claude Code pipes a JSON status payload to stdin on every refresh; this script
-# renders it as up to five ANSI-colored lines. Each line is a list of segment names
-# (see Resolve-Segment); segments with no data are skipped.
+# Claude Code runs this script on every status line refresh and pipes a JSON payload
+# (model, context window, cost, rate limits, workspace...) to its stdin. The script
+# prints up to five ANSI-colored lines to stdout. Each line is a list of segment names
+# (see Resolve-Segment); a segment with no data is left out.
+#
+# How the file is organized, top to bottom:
+#   Configuration     defaults, then overrides from ~/.claude/claude-status-line.json
+#   Constants         glyphs, UTF-8 console encoding, ANSI colors, per-run caches
+#   Text width        fitting lines to the terminal width that Claude Code passes in COLUMNS
+#   State files       %LOCALAPPDATA%\claude-status-line: atomic writes, cleanup,
+#                     the throttled background `git fetch`
+#   Payload helpers   safe field access, number parsing, text sanitizing, formatting
+#   Auto-compact      which window the context percentage is measured against
+#   Segments          context bar, token totals (read from transcripts), time, plan,
+#                     cost, rate limits with pace calendars, mode, git
+#   Line assembly     segments -> lines, shortening names until each line fits
+#   Main              read stdin, run git once, print the lines, housekeeping
+#
+# Safety rules the code follows:
+#   - Never fail: every segment and every line is rendered inside try/catch, and bad
+#     or missing input just leaves that part out.
+#   - Never print control characters from the payload or from files (Get-SafeText).
+#   - Never write outside %LOCALAPPDATA%\claude-status-line (plus statusline.stdin.log
+#     next to the script, only with DebugLog on). Writes are atomic.
+#   - Read only what is needed: from Claude Code's login file only the plan type, and
+#     only with ShowPlanName on. Nothing is sent anywhere. The only network access is
+#     the optional background `git fetch`, run with hooks and fsmonitor off and
+#     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.5.1'
+$script:StatuslineVersion = '1.6.0'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -70,13 +95,21 @@ $AutoCompactBufferTokens = 33000
 # variable names above without "$", e.g. { "ShowPlanName": true,
 # "Line4Layout": ["rate_limits", "version"] }. Unknown keys and values of the
 # wrong type are ignored; a missing or broken file leaves the defaults.
+# Only these names can be set from the file; every other key is ignored, so the file
+# can never touch the script's internal variables.
+$ConfigurableSettings = @(
+    'Line1Layout', 'Line2Layout', 'Line3Layout', 'Line4Layout', 'Line5Layout',
+    'ShowSectionLabels', 'ShowPlanName', 'ShowResetTime', 'DurationFallbackMode', 'DebugLog',
+    'GitFetchRefreshSeconds', 'GitFetchLockTimeoutSeconds', 'SegmentFallbackMaxLength', 'SegmentMinLength',
+    'SevenDayOnPacePoints', 'SevenDayHighUsagePercent', 'SevenDayHighUsageOnPacePoints', 'AutoCompactBufferTokens'
+)
 $ConfigPath = Join-Path $HOME '.claude\claude-status-line.json'
 if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
     try {
         $config = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json -AsHashtable
         if ($config -is [System.Collections.IDictionary]) {
             foreach ($key in @($config.Keys)) {
-                if ($key -notmatch '^(Line[1-5]Layout|ShowSectionLabels|ShowPlanName|DurationFallbackMode|DebugLog|GitFetchRefreshSeconds|GitFetchLockTimeoutSeconds|SegmentFallbackMaxLength|SegmentMinLength|SevenDayOnPacePoints|SevenDayHighUsagePercent|SevenDayHighUsageOnPacePoints|AutoCompactBufferTokens)$') { continue }
+                if ($key -notin $ConfigurableSettings) { continue }
                 $value = $config[$key]
                 $current = Get-Variable -Name $key -ValueOnly
                 if ($current -is [array]) {
@@ -258,6 +291,42 @@ function Get-Sha256Hex([string]$Text) {
     return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
 }
 
+# Writes a text file atomically: the text goes to a temporary file in the same folder,
+# which then replaces the target in one step. A status line run that is killed, or two
+# runs at once, can never leave a half-written file behind. Creates the folder if needed.
+function Write-FileAtomic([string]$Path, [string]$Text) {
+    $directory = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
+    $temporary = "$Path.$PID.tmp"
+    try {
+        [System.IO.File]::WriteAllText($temporary, $Text, $script:Utf8NoBom)
+        [System.IO.File]::Move($temporary, $Path, $true)
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Removes state files not written for 30 days (token totals of old sessions, saved plan
+# names, fetch markers of folders no longer used), so the state folder does not grow
+# forever. Runs at most once a day, using a marker file's age.
+function Remove-OldStateFiles {
+    $root = Get-StatuslineStateRoot
+    $marker = Join-Path $root 'last-cleanup'
+    $age = Get-FileAgeSeconds $marker
+    if ($null -ne $age -and $age -lt 86400) { return }
+    try {
+        Write-FileAtomic $marker ([DateTimeOffset]::UtcNow.ToString('o'))
+        $cutoff = (Get-Date).AddDays(-30)
+        foreach ($folder in @('session-tokens', 'plan', 'git-fetch')) {
+            $path = Join-Path $root $folder
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+            Get-ChildItem -LiteralPath $path -File |
+                Where-Object { $_.LastWriteTime -lt $cutoff } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
+
 # Base path (without extension) of the fetch marker files for one workspace.
 function Get-GitFetchMarkerBasePath([string]$WorkspacePath) {
     if ([string]::IsNullOrWhiteSpace($WorkspacePath)) { return $null }
@@ -277,6 +346,12 @@ function Get-FileAgeSeconds([string]$Path) {
         return $null
     }
 }
+
+# Options for every git call. --no-optional-locks: `git status` does not take
+# index.lock, so a refresh never makes your own git commands fail with "index.lock
+# exists". core.fsmonitor=false: a repository's own config cannot make a status line
+# refresh start an fsmonitor program.
+$script:GitSafeArgs = @('--no-optional-locks', '-c', 'core.fsmonitor=false')
 
 # Starts `git fetch` in a hidden process when tracking refs are stale.
 # Rendering never waits for it; the next refresh picks up the new refs.
@@ -322,14 +397,25 @@ function Start-GitFetchRefreshInBackground([string]$WorkspacePath) {
         return
     }
 
-    # cmd.exe runs the fetch, touches .success on success, and always removes .lock.
-    $escapedWorkspacePath = $WorkspacePath.Replace('"', '""')
-    $escapedSuccessPath = $successPath.Replace('"', '""')
-    $escapedLockPath = $lockPath.Replace('"', '""')
-    $cmdCommand = "git -C ""$escapedWorkspacePath"" fetch --quiet --no-tags --prune 1>nul 2>nul && (copy /y nul ""$escapedSuccessPath"" >nul) & del /q ""$escapedLockPath"" >nul 2>nul"
+    # A hidden PowerShell runs the fetch, touches .success on success, and always removes
+    # .lock. Paths go in as single-quoted PowerShell literals inside an -EncodedCommand,
+    # so no shell ever re-parses them (no cmd.exe, no %VAR% expansion, no quoting tricks).
+    # Hooks are switched off for the fetch (a reference-transaction hook would otherwise
+    # run on every background refresh), and git may not prompt for credentials.
+    $quote = { param([string]$Text) "'" + $Text.Replace("'", "''") + "'" }
+    $noHooks = Join-Path (Get-StatuslineStateRoot) 'no-hooks'   # never created: git finds no hooks there
+    $fetchScript = @(
+        '$env:GIT_TERMINAL_PROMPT = ''0''; $env:GCM_INTERACTIVE = ''never'''
+        "try { & git -C $(& $quote $WorkspacePath) $($script:GitSafeArgs -join ' ') -c $(& $quote "core.hooksPath=$noHooks") fetch --quiet --no-tags --prune *> `$null"
+        "  if (`$LASTEXITCODE -eq 0) { Set-Content -LiteralPath $(& $quote $successPath) -Value ([DateTimeOffset]::UtcNow.ToString('o')) -Encoding ascii } }"
+        "finally { Remove-Item -LiteralPath $(& $quote $lockPath) -Force -ErrorAction SilentlyContinue }"
+    ) -join "`n"
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($fetchScript))
+    $pwshPath = (Get-Process -Id $PID).Path
+    if (-not $pwshPath) { $pwshPath = 'pwsh' }
 
     try {
-        Start-Process -FilePath 'cmd.exe' -ArgumentList @('/d', '/c', $cmdCommand) -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath $pwshPath -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -WindowStyle Hidden | Out-Null
     } catch {
         try { Remove-Item -LiteralPath $lockPath -Force -ErrorAction Stop } catch {}
     }
@@ -693,12 +779,15 @@ function Read-TranscriptTokenTotals([string]$Path) {
     $recentIds = [System.Collections.Generic.List[string]]::new()
     foreach ($id in @($state.RecentIds)) { if ($id) { $recentIds.Add([string]$id) } }
 
-    # Read only the bytes appended since the saved offset. FileShare.ReadWrite lets
-    # Claude Code keep writing to the file meanwhile.
+    # Read only the bytes appended since the saved offset, at most $chunkLimit per
+    # refresh, so the first look at a very large transcript cannot use much memory or
+    # time; the rest is read on the next refreshes. FileShare.ReadWrite lets Claude Code
+    # keep writing to the file meanwhile.
+    $chunkLimit = 32MB
     $stream = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
     try {
         [void]$stream.Seek([long]$state.Offset, [System.IO.SeekOrigin]::Begin)
-        $buffer = [byte[]]::new($length - [long]$state.Offset)
+        $buffer = [byte[]]::new([math]::Min($chunkLimit, $length - [long]$state.Offset))
         $read = 0
         while ($read -lt $buffer.Length) {
             $n = $stream.Read($buffer, $read, $buffer.Length - $read)
@@ -712,7 +801,13 @@ function Read-TranscriptTokenTotals([string]$Path) {
     # Only complete lines: a line still being written is picked up next refresh.
     if ($read -le 0) { return $state }
     $lastNewline = [Array]::LastIndexOf($buffer, [byte]10, $read - 1)
-    if ($lastNewline -lt 0) { return $state }
+    if ($lastNewline -lt 0) {
+        # A whole chunk without a line break is one huge line (no usage line is that
+        # big): skip it, or it would be re-read on every refresh forever.
+        if ($read -lt $chunkLimit) { return $state }
+        $lastNewline = $read - 1
+        $buffer[$lastNewline] = [byte]10
+    }
     $text = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $lastNewline + 1)
 
     foreach ($line in $text.Split("`n")) {
@@ -756,12 +851,7 @@ function Read-TranscriptTokenTotals([string]$Path) {
     # Save the new offset and totals; a failed save only means more re-reading next time.
     $state.Offset = [long]$state.Offset + $lastNewline + 1
     $state.RecentIds = $recentIds.ToArray()
-    try {
-        if (-not (Test-Path -LiteralPath $stateDirectory)) {
-            New-Item -ItemType Directory -Path $stateDirectory -Force | Out-Null
-        }
-        $state | ConvertTo-Json -Compress | Set-Content -LiteralPath $statePath -Encoding utf8
-    } catch {}
+    try { Write-FileAtomic $statePath ($state | ConvertTo-Json -Compress) } catch {}
     return $state
 }
 
@@ -848,17 +938,8 @@ function Get-PlanName($Payload) {
 
     # First refresh of this session: read the credentials file and save the result.
     $script:PlanNameCache = Find-PlanName
-    try {
-        if (-not (Test-Path -LiteralPath $planDirectory)) {
-            New-Item -ItemType Directory -Path $planDirectory -Force | Out-Null
-        }
-        Set-Content -LiteralPath $planPath -Value ([string]$script:PlanNameCache) -Encoding utf8 -NoNewline
-        # Remove plan files saved more than 30 days ago (a session that old just reads the credentials again).
-        $cutoff = (Get-Date).AddDays(-30)
-        Get-ChildItem -LiteralPath $planDirectory -Filter '*.txt' -File |
-            Where-Object { $_.LastWriteTime -lt $cutoff } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
-    } catch {}
+    # Saved files older than 30 days are removed by Remove-OldStateFiles.
+    try { Write-FileAtomic $planPath ([string]$script:PlanNameCache) } catch {}
     return $script:PlanNameCache
 }
 
@@ -869,7 +950,10 @@ function Find-PlanName {
         if (-not (Test-Path -LiteralPath $path)) { return $null }
         $type = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).claudeAiOauth.subscriptionType
         if (-not $type) { return $null }
-        return (Get-Culture).TextInfo.ToTitleCase([string]$type)
+        # Sanitized like any other displayed text, and capped, since it is printed as is.
+        $name = Get-SafeText ([cultureinfo]::InvariantCulture.TextInfo.ToTitleCase([string]$type))
+        if ($name -and $name.Length -gt 20) { $name = $name.Substring(0, 20) }
+        return $name
     } catch { return $null }
 }
 
@@ -899,7 +983,8 @@ function Get-ResetSecondsLeft($ResetsAt) {
         if ($null -ne $number) {
             # Values this large are milliseconds.
             if ($number -gt 100000000000) { $number = $number / 1000 }
-            $resetTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$number)
+            # Out-of-range values (outside years 0001-9999) mean "unknown", not an error.
+            try { $resetTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$number) } catch { return $null }
         } else {
             $parsed = [DateTimeOffset]::MinValue
             $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal
@@ -1098,7 +1183,7 @@ function Find-RepoName($Payload, [string]$WorkspacePath) {
     if ($owner -and $name) { return "$owner/$name" }
     if (-not $WorkspacePath -or -not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
     $remote = $null
-    try { $remote = (& git -C $WorkspacePath remote get-url origin 2>$null | Select-Object -First 1) } catch { return $null }
+    try { $remote = (& git -C $WorkspacePath @script:GitSafeArgs remote get-url origin 2>$null | Select-Object -First 1) } catch { return $null }
     if ($LASTEXITCODE -ne 0 -or -not $remote) { return $null }
     $remote = [string]$remote
     # Matches https://, ssh:// and scp-style (git@host:owner/name.git) remotes.
@@ -1116,7 +1201,7 @@ function Find-RepoName($Payload, [string]$WorkspacePath) {
 function Get-GitSnapshot([string]$WorkspacePath) {
     if (-not $WorkspacePath -or -not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
     $lines = @()
-    try { $lines = @(& git -C $WorkspacePath status --porcelain=v2 --branch 2>$null) } catch { return $null }
+    try { $lines = @(& git -C $WorkspacePath @script:GitSafeArgs status --porcelain=v2 --branch 2>$null) } catch { return $null }
     if ($LASTEXITCODE -ne 0) { return $null }
 
     $snapshot = [ordered]@{
@@ -1347,8 +1432,13 @@ if ($layoutNames | Where-Object { $_ -in @('repo_name', 'git_sync', 'git_detail'
     }
 }
 
-# Print each non-empty line.
+# Print each non-empty line. A line that fails to render is left out, so one bad
+# value can never blank the whole status line.
 foreach ($layout in @($Line1Layout, $Line2Layout, $Line3Layout, $Line4Layout, $Line5Layout)) {
-    $line = Build-StatusLine $layout $payload $gitSnapshot $workspacePath
+    $line = $null
+    try { $line = Build-StatusLine $layout $payload $gitSnapshot $workspacePath } catch { $line = $null }
     if (-not [string]::IsNullOrWhiteSpace($line)) { [Console]::Out.WriteLine($line) }
 }
+
+# Housekeeping after the output is written, so it never delays the status line.
+Remove-OldStateFiles

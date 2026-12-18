@@ -149,6 +149,14 @@ try {
     }
     Assert-Contains $fitted @('D:\Projects', 'Investigate why', 'some-very-long', "$([char]0x2026) | ", '+12 -3')
 
+    # A reset time out of range breaks only its own window: 5h still shows, and the
+    # status line version still ends the bottom row.
+    $badReset = $payload | ConvertFrom-Json -AsHashtable
+    $badReset.rate_limits.seven_day.resets_at = 1e300
+    $badPlain = Invoke-StatusLine ($badReset | ConvertTo-Json -Depth 8 -Compress)
+    Assert-Contains $badPlain @("$([char]0x21BB) 4h 1m", '7d 82%')
+    if (($badPlain -split "`n")[-1] -notmatch 'status line v\d+\.\d+\.\d+$') { throw "Bottom row should end with the status line version: $badPlain" }
+
     # Invalid JSON must not fail.
     [void](Invoke-StatusLine 'not-json')
 
@@ -163,6 +171,11 @@ try {
     $configuredLines = $configured -split "`n"
     if ($configuredLines[0] -ne 'Opus | v2.1.351') { throw "Line1Layout override not applied: $($configuredLines[0])" }
     Assert-Contains $configured @('Usage: 5h')
+    # ShowResetTime from the file adds the local reset time after both countdowns.
+    '{"ShowResetTime":true}' | Set-Content -LiteralPath $configFile -Encoding utf8
+    $withTimes = Invoke-StatusLine $payload
+    if ($withTimes -notmatch "$([char]0x21BB) 4h 1m \d\d:\d\d") { throw "ShowResetTime should add the 5h reset time: $withTimes" }
+    if ($withTimes -notmatch "$([char]0x21BB) 3d 0h \d{4}-\d\d-\d\d \d\d:\d\d") { throw "ShowResetTime should add the 7d reset date: $withTimes" }
     # A broken config file leaves the defaults.
     '{ not json' | Set-Content -LiteralPath $configFile -Encoding utf8
     if (((Invoke-StatusLine $payload) -split "`n")[0] -notmatch '^Opus high fast ') { throw 'Broken config should leave the default layout' }
