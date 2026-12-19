@@ -73,6 +73,7 @@ You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane
 **Why you might want it:** in a long session, the important things (a blocked command, a file that changed, an agent still running) scroll out of sight. This keeps them in view.
 
 **Requirements**
+- Windows
 - Claude Code (a recent version)
 - For the Audit tab only: audit hooks that write `~/.claude/audit/YYYY-MM.log`. The other two tabs need nothing.
 

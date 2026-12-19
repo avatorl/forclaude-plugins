@@ -6,12 +6,12 @@ import type { Register } from 'claude-code'
 
 import type { AgentRun, ChangedFile } from '../types'
 
-const CHANGES = 'changes'
+// Tab ids (also the pane ids), in the order the tabs appear, and the background.
 const AUDIT = 'audit'
+const CHANGES = 'changes'
 const AGENTS = 'agents'
-// Tab ids (also the pane ids), and the pane background.
-const BG = '#000000'
 const TABS = [AUDIT, CHANGES, AGENTS]
+const BG = '#000000'
 
 // Persisted lists behind the Changes and Agents tabs.
 const files = atom({ plugin: 'side-pane', key: 'files' } as const, [], {
@@ -21,7 +21,11 @@ const agents = atom({ plugin: 'side-pane', key: 'agents' } as const, [], {
   shape: 'agents-1',
 })
 
+// How many entries each saved list keeps.
 const MAX_AGENTS = 50
+const MAX_FILES = 200
+
+// Makes each agent run's id unique within a millisecond.
 let runCounter = 0
 
 // True while an agent may be running: set when an Agent call starts or returns,
@@ -36,6 +40,7 @@ const bgSeen = new Set<string>()
 // step: anything finer would only be wrong a moment later.
 const REFRESH_S = 5
 
+// A run time, rounded to the refresh step: `<5s`, `~45s`, `~2m 10s`.
 const ago = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000 / REFRESH_S) * REFRESH_S)
   if (s === 0) return `<${REFRESH_S}s`
@@ -58,8 +63,12 @@ const split = (path: string) => {
   return { name: path.slice(i + 1), dir: i > 0 ? path.slice(0, i) : '' }
 }
 
-// Files that run when opened; Enter reveals these in Explorer instead.
-const RUNNABLE = /\.(exe|com|scr|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|lnk|jar|reg|cpl|dll|py|pyw)$/i
+// Files that Enter may open with their default program: documents, data, images
+// and code types that Windows does not run when opened. Anything else (a program,
+// a script, a shortcut, a file with no extension) is only shown in Explorer, so
+// a file Claude wrote is never run by a key press.
+const OPENABLE =
+  /\.(md|markdown|txt|log|csv|tsv|json|jsonc|yaml|yml|toml|ini|cfg|conf|xml|ts|tsx|jsx|mjs|cjs|css|scss|less|sql|dax|tmdl|pq|m|cs|java|go|rs|c|h|cpp|hpp|kt|swift|rb|php|r|ipynb|png|jpg|jpeg|gif|webp|bmp|ico|pdf|docx|xlsx|pptx)$/i
 
 // Number of lines in a string (0 for an empty or missing one).
 const lines = (s: unknown) => (typeof s === 'string' && s.length > 0 ? s.split('\n').length : 0)
@@ -81,7 +90,7 @@ const delta = (ran: any, fallbackAdded: number, fallbackRemoved: number) => {
   return { added: fallbackAdded, removed: fallbackRemoved }
 }
 
-// Newest change goes on top.
+// Add a change to the list: the file's counts add up, and it moves to the top.
 const bump = (
   list: readonly ChangedFile[],
   path: string,
@@ -96,7 +105,7 @@ const bump = (
     removed: (old?.removed ?? 0) + d.removed,
     at: Date.now(),
   }
-  return [next, ...list.filter(f => f.path !== path)]
+  return [next, ...list.filter(f => f.path !== path)].slice(0, MAX_FILES)
 }
 
 // The pane body's size, so the Client covers the whole pane (a click anywhere in
@@ -106,6 +115,7 @@ const bodyCols = (e: unknown): number | undefined => {
   return typeof n === 'number' && n > 0 ? n : undefined
 }
 
+// The pane body's height in rows (30 when the engine does not say).
 const bodyRows = (e: unknown): number => {
   const n = (e as any)?.props?.scroll?.bodyRows
   return typeof n === 'number' && n > 0 ? n : 30
@@ -144,7 +154,7 @@ const tabFor = (text: string): string => {
   return AUDIT
 }
 
-// --- Audit tab: reads the audit log written by ~/.claude/hooks/audit.py and
+// Audit tab: reads the audit log written by ~/.claude/hooks/audit.py and
 // guard.py (one tab-separated line per action: time, session id, ok|FAIL|DENY|ASK,
 // tool, folder, command or file, tool_use_id, and for guard lines "# reason").
 type AuditEvent = { time: string; status: 'FAIL' | 'DENY' | 'ASK'; tool: string; what: string; why: string }
@@ -308,7 +318,7 @@ export const register: Register = on => {
       type: clean(e.subagent_type) || 'agent',
       description: clean(e.description),
       status: 'running',
-      model: e.model,
+      model: clean(e.model) || undefined,
       startedAt: Date.now(),
     }
     watching = true
@@ -436,16 +446,15 @@ export const register: Register = on => {
     return ran
   })
 
-  // The Files client posts { open: path } on Enter. Only a file Claude changed
-  // this session is opened. A program or script (which Claude may have just
-  // written) is shown in Explorer instead of being run.
+  // The Files client posts { open: path } on Enter. Only a path in the list is
+  // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
     const data = e.data as { open?: unknown } | null
     if (e.element === 'files' && typeof data?.open === 'string') {
       const path = data.open
       const known = (await read($, files)).some(f => f.path === path)
       if (known) {
-        const args = RUNNABLE.test(path) ? [`/select,${path}`] : [path]
+        const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
         await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
       }
       return {}

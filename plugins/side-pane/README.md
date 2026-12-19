@@ -12,6 +12,7 @@ Nothing leaves your computer: the plugin has no network access and sends no tele
 
 ## What you need
 
+- Windows (opening a file from the Changes tab uses Explorer)
 - Claude Code with plugin support for side panes (a recent version)
 - For the **Audit** tab only: the `audit.py` and `guard.py` hooks that write `~/.claude/audit/YYYY-MM.log`. They are not part of this plugin. Without them the Audit tab is simply empty. The other two tabs need nothing.
 
@@ -56,9 +57,9 @@ The footer's last line suggests `/guard-log-review`, a personal skill that expla
 
 ### Changes
 
-Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. The newest change is on top.
+Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. The newest change is on top, and the list keeps the last 200 files.
 
-Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened. Programs and scripts (`.exe`, `.bat`, `.ps1`, `.js`, `.py` and similar) are shown in Explorer instead of being run.
+Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened, and only documents, data, images and code types that Windows doesn't run (`.md`, `.txt`, `.json`, `.csv`, `.ts`, `.png`, `.pdf`, `.docx` and similar). Anything else, such as a program, a script (`.bat`, `.ps1`, `.js`, `.py`), a shortcut, a web page or a file with no extension, is shown selected in Explorer instead, so a file Claude wrote never runs from a key press.
 
 Only changes made through Claude's Write, Edit and NotebookEdit tools are tracked. Shell commands such as `mv`, `rm` or `sed -i` are not.
 

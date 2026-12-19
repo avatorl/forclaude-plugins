@@ -1,3 +1,5 @@
+// Changes tab: the client module that draws the list of files Claude wrote or
+// edited. register.tsx keeps the list and passes the rows.
 import type { ClientModule } from 'claude-code'
 
 type Row = {
@@ -20,6 +22,8 @@ const PER = 3
 // other file is the default color, white when selected.
 const MD_BLUE = '#b1b9f9'
 const MD_BLUE_SELECTED = '#3d8bff'
+const DARK = '#5c5c5c'
+const LIGHT = '#8a8a8a'
 const nameColor = (name: string, selected: boolean) =>
   /\.md$/i.test(name) ? (selected ? MD_BLUE_SELECTED : MD_BLUE) : selected ? 'white' : undefined
 
@@ -32,7 +36,7 @@ const statsOf = (r: Row) =>
   (r.added > 0 ? `  +${r.added}` : '') + (r.removed > 0 ? ` -${r.removed}` : '')
 
 // Surface module: draws the changed-files list. Up/Down move, Enter asks the
-// hooks module (via post) to open the selected file in the default editor.
+// hooks module (via post) to open the selected file, or show it in Explorer.
 const Files: ClientModule<Props, State> = (props, surface) => {
   const { Box, Text } = surface.elements
   const rows = props.rows
@@ -76,8 +80,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (p.type === 'down' && p.y >= 0 && p.y < visible * PER && i < rows.length) surface.setState({ sel: i, top })
   })
 
-  const DARK = '#5c5c5c'
-  const LIGHT = '#8a8a8a'
+  // Footer: the count and the keys, in two greys when it fits on one row.
   const footer =
     rows.length === 0 ? (
       <Text color={DARK}>{clipEnd('No changed files yet.', width)}</Text>
@@ -97,26 +100,26 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   return (
     <Box flexDirection="column" height="100%">
       <Box flexDirection="column" flexGrow={1}>
-      {rows.slice(top, top + visible).map((r, k) => {
-        const i = top + k
-        return (
-        <Box key={r.path} flexDirection="column">
-          <Text> </Text>
-          <Text color="#5c5c5c" wrap="truncate-end">{`    ${clipStart(r.dir || '.', width - 4)}`}</Text>
-          <Box flexDirection="row">
-            <Text bold={i === sel}>{i === sel ? '> ' : '  '}</Text>
-            <Text color={r.kind === 'new' ? 'green' : 'yellow'} bold>
-              {r.kind === 'new' ? '+ ' : '~ '}
-            </Text>
-            <Text bold={i === sel} color={nameColor(r.name, i === sel)}>
-              {clipEnd(r.name, width - 4 - statsOf(r).length)}
-            </Text>
-            {r.added > 0 ? <Text color="green">{`  +${r.added}`}</Text> : null}
-            {r.removed > 0 ? <Text color="red">{` -${r.removed}`}</Text> : null}
-          </Box>
-        </Box>
-        )
-      })}
+        {rows.slice(top, top + visible).map((r, k) => {
+          const i = top + k
+          return (
+            <Box key={r.path} flexDirection="column">
+              <Text> </Text>
+              <Text color={DARK} wrap="truncate-end">{`    ${clipStart(r.dir || '.', width - 4)}`}</Text>
+              <Box flexDirection="row">
+                <Text bold={i === sel}>{i === sel ? '> ' : '  '}</Text>
+                <Text color={r.kind === 'new' ? 'green' : 'yellow'} bold>
+                  {r.kind === 'new' ? '+ ' : '~ '}
+                </Text>
+                <Text bold={i === sel} color={nameColor(r.name, i === sel)}>
+                  {clipEnd(r.name, width - 4 - statsOf(r).length)}
+                </Text>
+                {r.added > 0 ? <Text color="green">{`  +${r.added}`}</Text> : null}
+                {r.removed > 0 ? <Text color="red">{` -${r.removed}`}</Text> : null}
+              </Box>
+            </Box>
+          )
+        })}
       </Box>
       {footer}
     </Box>

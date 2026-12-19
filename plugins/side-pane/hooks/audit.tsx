@@ -1,3 +1,5 @@
+// Audit tab: the client module that draws the list of failed, blocked and
+// asked-about tool calls. register.tsx reads the audit log and passes the rows.
 import type { ClientModule } from 'claude-code'
 
 type Status = 'DENY' | 'FAIL' | 'ASK'
@@ -6,19 +8,21 @@ type Props = { rows: Row[]; cols?: number }
 type On = Record<Status, boolean>
 type State = { sel: number; top?: number; on?: On }
 
-// Each entry takes a blank row, a header row, up to MAX_CMD reason rows and up to MAX_CMD command rows;
-// the footer takes the last four rows (blank, chips, key hints, guard hint). One row above and one below
-// the list are kept for the markers.
-const MAX_CMD = 5
+// Layout, top to bottom: the top marker row, the entries, the bottom marker row,
+// then the footer. Each entry is a blank row, a header row, up to MAX_WRAP reason
+// rows and up to MAX_WRAP command rows.
+const MAX_WRAP = 5
 const FOOTER_ROWS = 4 // blank row, chips, key hints, guard-log-review hint
+const CHIPS_FROM_BOTTOM = 3 // the chips row, counted from the pane's bottom
 const TOP_ROWS = 1 // top right: the record count, or '↑ n more' when scrolled
 const MARKER_ROWS = 1 // under the last visible entry: '↓ n more'
 
+// Fit a string to `max` columns, ending with an ellipsis when it is cut.
 const clipEnd = (s: string, max: number) =>
   max <= 0 ? '' : s.length <= max ? s : max === 1 ? '…' : s.slice(0, max - 1) + '…'
 
-// Hard-wrap to at most MAX_CMD lines of `w` chars; trim the rest with an ellipsis.
-const wrapCmd = (s: string, w: number, max = MAX_CMD): string[] => {
+// Hard-wrap to at most `max` lines of `w` chars; trim the rest with an ellipsis.
+const wrapRows = (s: string, w: number, max = MAX_WRAP): string[] => {
   const t = s.replace(/\s+/g, ' ').trim()
   if (w <= 0) return []
   const out: string[] = []
@@ -28,6 +32,7 @@ const wrapCmd = (s: string, w: number, max = MAX_CMD): string[] => {
   return out
 }
 
+// Colors: one per status, and three greys for secondary text.
 const RED = '#ff6b6b'
 const ORANGE = '#ffa94d'
 const DARK = '#5c5c5c'
@@ -35,6 +40,7 @@ const BLUE = '#74c0fc'
 const LIGHT = '#8a8a8a'
 const BRIGHT = '#d4d4d4'
 
+// The filter chips: their order, keys, colors and which start switched on.
 const ORDER: Status[] = ['DENY', 'FAIL', 'ASK']
 const KEY_OF: Record<string, Status> = { d: 'DENY', f: 'FAIL', a: 'ASK' }
 const COLOR: Record<Status, string> = { DENY: RED, FAIL: ORANGE, ASK: BLUE }
@@ -49,14 +55,16 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
 
+  // Apply the filters; the chips count every entry, shown or not.
   const on = surface.state?.on ?? DEFAULT_ON
   const rows = all.filter(r => on[r.status])
   const counts: Record<Status, number> = { DENY: 0, FAIL: 0, ASK: 0 }
   for (const r of all) counts[r.status]++
 
+  // Each entry's wrapped rows and height, and the rows the list may use.
   const cmdW = Math.max(1, width - 4)
-  const lines = rows.map(r => wrapCmd(r.what, cmdW))
-  const whys = rows.map(r => wrapCmd(r.why, cmdW))
+  const lines = rows.map(r => wrapRows(r.what, cmdW))
+  const whys = rows.map(r => wrapRows(r.why, cmdW))
   const heightOf = (i: number) => 2 + (whys[i]?.length ?? 0) + Math.max(1, lines[i]?.length ?? 0)
   const footerRows = all.length === 0 ? 1 : FOOTER_ROWS
   const avail = surface.rows > 0 ? Math.max(1, surface.rows - footerRows - TOP_ROWS - MARKER_ROWS) : Infinity
@@ -73,6 +81,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
     return t
   }
 
+  // Selection and scroll position, and how many entries fit from `top` down.
   const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, rows.length - 1))
   const top = rows.length === 0 ? 0 : fitTop(sel, Math.min(surface.state?.top ?? 0, rows.length - 1))
   let count = 0
@@ -105,6 +114,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
     })
   }
 
+  // Keys: d / f / a toggle a filter; arrows, page keys, Home and End move.
   surface.onKey(k => {
     const st = KEY_OF[k.key]
     if (st) return toggle(st)
@@ -117,9 +127,10 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
     else if (k.key === 'end') move(rows.length - 1)
   })
 
+  // Mouse: a click on a chip toggles it; a click on an entry selects it.
   surface.onPointer(p => {
     if (p.type !== 'down' || p.y < 0) return
-    if (all.length > 0 && surface.rows > 0 && p.y === surface.rows - 3) {
+    if (all.length > 0 && surface.rows > 0 && p.y === surface.rows - CHIPS_FROM_BOTTOM) {
       const hit = spans.find(s => p.x >= s.from && p.x < s.to)
       if (hit) toggle(hit.st)
       return
@@ -137,6 +148,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   const below = Math.max(0, rows.length - (top + visible))
   const bottomNote = below > 0 ? `↓ ${below} more` : ''
 
+  // Footer: a blank row, the chips, then two hint rows.
   const footer =
     all.length === 0 ? (
       <Text color={DARK}>{clipEnd('Nothing blocked or failed this session.', width)}</Text>
