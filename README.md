@@ -75,7 +75,7 @@ You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane
 **Requirements**
 - Windows
 - Claude Code (a recent version)
-- For the Audit tab only: audit hooks that write `~/.claude/audit/YYYY-MM.log`. The other two tabs need nothing.
+- For the Audit tab only: audit hooks that write one log file per session, `~/.claude/audit/YYYY-MM/<session id>.log`. The other two tabs need nothing.
 
 **Install**
 

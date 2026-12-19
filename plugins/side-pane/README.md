@@ -14,7 +14,7 @@ Nothing leaves your computer: the plugin has no network access and sends no tele
 
 - Windows (opening a file from the Changes tab uses Explorer)
 - Claude Code with plugin support for side panes (a recent version)
-- For the **Audit** tab only: the `audit.py` and `guard.py` hooks that write `~/.claude/audit/YYYY-MM.log`. They are not part of this plugin. Without them the Audit tab is simply empty. The other two tabs need nothing.
+- For the **Audit** tab only: the `audit.py` and `guard.py` hooks that write one log file per Claude session, `~/.claude/audit/YYYY-MM/<session id>.log`. They are not part of this plugin. Without them the Audit tab is simply empty. The other two tabs need nothing.
 
 ## Install
 
@@ -51,7 +51,7 @@ Newest first. Each entry shows the status, the tool, the time, the guard's reaso
 
 The footer has a checkbox per status. Click one, or press `d`, `f` or `a`, to show or hide it. `DENY` and `FAIL` are on at first. `ASK` is off because it is frequent. Toggling returns the list to the newest entry. The top right shows the record count, or `↑ N more` once you have scrolled. `↓ N more` appears under the last visible entry while more follow.
 
-The tab reads the monthly log `~/.claude/audit/YYYY-MM.log`, only the last 256 KB of it, only this session's lines, and up to 100 entries per status. It covers the tools your hooks log (Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit). While the tab is showing, it checks the log every 10 seconds and redraws when the log has grown. It does nothing while another tab is showing or the pane is closed.
+The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session id>.log` (and last month's folder, for a session that crosses into a new month), at most the last 256 KB of it, and shows up to 100 entries per status. Other sessions' logs are never opened. A log in the older one-file-per-month layout (`YYYY-MM.log`) is not read. It covers the tools your hooks log (Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit). While the tab is showing, it checks the log every 10 seconds and redraws when the log has grown. It does nothing while another tab is showing or the pane is closed.
 
 The footer's last line suggests `/guard-log-review`, a personal skill that explains blocked calls. It is not part of this plugin, so ignore it if you don't have it.
 

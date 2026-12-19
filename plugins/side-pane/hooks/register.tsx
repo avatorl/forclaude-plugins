@@ -155,39 +155,49 @@ const tabFor = (text: string): string => {
 }
 
 // Audit tab: reads the audit log written by ~/.claude/hooks/audit.py and
-// guard.py (one tab-separated line per action: time, session id, ok|FAIL|DENY|ASK,
-// tool, folder, command or file, tool_use_id, and for guard lines "# reason").
+// guard.py, one file per session: ~/.claude/audit/YYYY-MM/<session id>.log, one
+// tab-separated line per action: time, session id, ok|FAIL|DENY|ASK, tool,
+// folder, command or file, tool_use_id, and for guard lines "# reason".
 type AuditEvent = { time: string; status: 'FAIL' | 'DENY' | 'ASK'; tool: string; what: string; why: string }
 
-// Only the end of the log is read: a month's log can be large.
+// Only the end of a session's log is read: a long session's log can be large.
 const TAIL_BYTES = 256 * 1024
 const MAX_AUDIT = 100 // per status, so frequent ASK lines cannot push out DENY ones
 
-// This month's audit log: ~/.claude/audit/YYYY-MM.log.
-const auditPath = async ($: any): Promise<string | undefined> => {
+// This session's log files, oldest first: last month's folder (a session can
+// run past midnight on the 1st) and this month's. The id is reduced to the same
+// safe characters the hooks use for the file name, so it cannot point elsewhere.
+const auditPaths = async ($: any): Promise<string[]> => {
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
-  if (!home) return undefined
+  if (!home) return []
+  const id = String(await $.session.id()).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'unknown-session'
   const d = new Date()
-  const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-  return `${home}/.claude/audit/${month}.log`
+  const month = (m: Date) => `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}`
+  const previous = new Date(d.getFullYear(), d.getMonth() - 1, 1)
+  return [previous, d].map(m => `${home}/.claude/audit/${month(m)}/${id}.log`)
 }
 
-// This session's failed, blocked or asked-about calls, newest first. Empty when the log is
-// missing: the tab then says there is nothing to show.
-const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
+// Total size of this session's log files (0 for none yet): the timer compares it
+// to know when the log has grown.
+const auditSize = async ($: any): Promise<number> => {
+  let total = 0
+  for (const path of await auditPaths($)) total += await $.fs.stat(path).then((s: { size: number }) => s.size, () => 0)
+  return total
+}
+
+// One log file's failed, blocked or asked-about calls, oldest first. A missing
+// file gives none.
+const readLogFile = async ($: any, path: string): Promise<AuditEvent[]> => {
   try {
-    const path = await auditPath($)
-    if (!path) return []
     const { size } = await $.fs.stat(path)
     const offset = Math.max(0, size - TAIL_BYTES)
     const text: string = await $.fs.read(path, { offset, length: size - offset })
-    const session = await $.session.id()
     const out: AuditEvent[] = []
     const all = text.split('\n')
     if (offset > 0) all.shift() // the first line of a tail may be cut
     for (const line of all) {
       const f = line.replace(/\r$/, '').split('\t')
-      if (f.length < 6 || f[1] !== session || (f[2] !== 'FAIL' && f[2] !== 'DENY' && f[2] !== 'ASK')) continue
+      if (f.length < 6 || (f[2] !== 'FAIL' && f[2] !== 'DENY' && f[2] !== 'ASK')) continue
       out.push({
         time: (f[0] ?? '').slice(11, 19),
         status: f[2],
@@ -196,11 +206,19 @@ const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
         why: clean((f[7] ?? '').replace(/^#\s*/, '')),
       })
     }
-    const seen = { FAIL: 0, DENY: 0, ASK: 0 }
-    return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
+    return out
   } catch {
     return []
   }
+}
+
+// This session's events, newest first, at most MAX_AUDIT of each status. Empty
+// when there is no log yet: the tab then says there is nothing to show.
+const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
+  const out: AuditEvent[] = []
+  for (const path of await auditPaths($)) out.push(...(await readLogFile($, path)))
+  const seen = { FAIL: 0, DENY: 0, ASK: 0 }
+  return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
 }
 
 export const register: Register = on => {
@@ -226,16 +244,13 @@ export const register: Register = on => {
 
       if (tick % 2 === 0 && shown(AUDIT)) {
         try {
-          const path = await auditPath($)
-          if (path) {
-            const { size } = await $.fs.stat(path)
-            if (size !== seen) {
-              seen = size
-              redraw = true
-            }
+          const size = await auditSize($)
+          if (size !== seen) {
+            seen = size
+            redraw = true
           }
         } catch {
-          // no log yet
+          // the log cannot be checked: leave the tab as it is
         }
       }
 
