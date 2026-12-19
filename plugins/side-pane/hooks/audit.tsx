@@ -44,7 +44,7 @@ const BRIGHT = '#d4d4d4'
 const ORDER: Status[] = ['DENY', 'FAIL', 'ASK']
 const KEY_OF: Record<string, Status> = { d: 'DENY', f: 'FAIL', a: 'ASK' }
 const COLOR: Record<Status, string> = { DENY: RED, FAIL: ORANGE, ASK: BLUE }
-const DEFAULT_ON: On = { DENY: true, FAIL: true, ASK: false }
+const DEFAULT_ON: On = { DENY: true, FAIL: true, ASK: true }
 
 // Surface module: draws this session's blocked, asked and failed tool calls,
 // newest first. Up/Down move the selection, which scrolls the list. The chips in
@@ -151,7 +151,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   // Footer: a blank row, the chips, then two hint rows.
   const footer =
     all.length === 0 ? (
-      <Text color={DARK}>{clipEnd('Nothing blocked or failed this session.', width)}</Text>
+      <Text color={DARK}>{clipEnd('Nothing blocked, asked or failed this session.', width)}</Text>
     ) : (
       <Box flexDirection="column">
         <Text> </Text>
