@@ -19,6 +19,8 @@ All four plugins are for Windows. Each has its own README with the full details 
 | [side-pane](#side-pane) | A live pane that tracks failed and blocked tool calls, changed files and subagents. | `/plugin install side-pane@avatorl` |
 | [status-line](#status-line) | A four-row status bar with context, cost, Git state and usage limits at a glance. | `/plugin install status-line@avatorl` |
 
+**Two of them work together:** guard-and-audit writes the log of blocked, asked-about and failed actions, and side-pane's Audit tab shows that log live, next to your chat. Without guard-and-audit, the Audit tab stays empty. Without side-pane, you can still read the log with `/guard-log-review`.
+
 Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [status-line](plugins/status-line)
 
 ---
@@ -47,6 +49,8 @@ You choose what's private in a config file. The default protects the common case
 ```
 
 Then restart Claude Code, or run `/reload-plugins`. If you already have your own guard or audit hooks in `settings.json`, remove them first, so nothing runs twice.
+
+**See it live:** install [side-pane](#side-pane) too. Its Audit tab shows this session's blocked, asked-about and failed actions as they happen.
 
 Nothing leaves your computer. The plugin has no network access and sends no telemetry.
 
@@ -96,7 +100,7 @@ Nothing leaves your computer. The plugin has no network access and sends no tele
 
 It opens when a session starts and updates as Claude works, with three tabs:
 
-- **Audit**: the tool calls that failed, were blocked, or made your guard hook ask you first. Click a checkbox, or press `d`, `f` or `a`, to choose which of those you see.
+- **Audit**: the tool calls that failed, were blocked, or made the guard ask you first, as logged by [guard-and-audit](#guard-and-audit). Click a checkbox, or press `d`, `f` or `a`, to choose which of those you see.
 - **Changes**: every file Claude has written or edited, with the lines added and removed. Press Enter to open one.
 - **Agents**: every subagent Claude launched, whether it's still running, and how long it took.
 
@@ -107,7 +111,7 @@ You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane
 **Requirements**
 - Windows
 - Claude Code (a recent version)
-- For the Audit tab only: the [guard-and-audit](#guard-and-audit) plugin, or your own hooks that write one log file per session, `~/.claude/audit/YYYY-MM/<session id>.log`. The other two tabs need nothing.
+- For the Audit tab only: the [guard-and-audit](#guard-and-audit) plugin. The Audit tab only shows what guard-and-audit logs; without it the tab stays empty. (Your own hooks work too, if they write the same log format to `~/.claude/audit/YYYY-MM/<session id>.log`.) The other two tabs need nothing.
 
 **Install**
 

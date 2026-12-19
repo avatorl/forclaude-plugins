@@ -4,7 +4,7 @@
 
 It opens at the start of every session and updates as Claude works. It has three tabs:
 
-- **Audit** (shown first): the tool calls that failed, were blocked, or made your guard hook ask you first.
+- **Audit** (shown first): the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 - **Changes**: every file Claude has written or edited, with the lines added and removed.
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 
@@ -14,7 +14,7 @@ Nothing leaves your computer: the plugin has no network access and sends no tele
 
 - Windows (opening a file from the Changes tab uses Explorer)
 - Claude Code with plugin support for side panes (a recent version)
-- For the **Audit** tab only: the [guard-and-audit](../guard-and-audit) plugin from this marketplace (or your own hooks) writing one log file per Claude session, `~/.claude/audit/YYYY-MM/<session id>.log`. Without it the Audit tab is simply empty. The other two tabs need nothing.
+- For the **Audit** tab only: the [guard-and-audit](../guard-and-audit) plugin from this marketplace, which writes one log file per Claude session, `~/.claude/audit/YYYY-MM/<session id>.log`. Without it the Audit tab is simply empty. (Your own hooks work too, if they write the same log format.)
 
 ## Install
 

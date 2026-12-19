@@ -6,6 +6,7 @@ When Claude works for you, it can read files, run commands and change things. Th
 
 - **The guard.** It looks at every action *before* it happens and blocks the risky ones: reading a file full of passwords, touching a folder you've marked private, deleting a whole folder outside your project, wiping a disk, or saving a secret into git. It asks you first before anything that could switch the guard itself off, such as changing Claude's settings or disabling a plugin.
 - **The audit log.** It writes down what Claude ran, what failed, and every time the guard blocked or asked. Each Claude session gets its own log file, so you can look back at exactly what one session did.
+- **A live view, if you also install [side-pane](../side-pane).** Its Audit tab shows this session's blocked, asked-about and failed actions as they happen, next to your chat. side-pane reads the log this plugin writes.
 - **A review skill, `/guard-log-review`.** It reads those logs and explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
 
 **Why you might want it:** Claude is helpful, but it can make mistakes, or be tricked by text it reads. The guard is a second pair of eyes that is not an AI: plain rules that work the same way every time, even in auto mode.
@@ -57,7 +58,7 @@ Only the four newest month folders are kept. When a fifth month starts, the olde
 
 The log is for looking things up afterwards. It isn't complete (file reads, searches and what a script did inside aren't logged) and it isn't tamper-proof.
 
-The [side-pane](../side-pane) plugin from the same marketplace shows the current session's log live, in its Audit tab.
+To watch the current session's log live, install the [side-pane](../side-pane) plugin from the same marketplace: its Audit tab reads this log (only the current session's file) and shows the DENY, ASK and FAIL lines. side-pane needs this plugin for that tab; this plugin works fine without side-pane.
 
 ## Reviewing what the guard did
 
