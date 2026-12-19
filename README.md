@@ -8,7 +8,7 @@ This is one marketplace, named `avatorl`. Add it once, then install whichever pl
 /plugin marketplace add avatorl/forclaude-plugins
 ```
 
-All four plugins are for Windows. Each has its own README with the full details and an MIT license.
+All five plugins are for Windows. Each has its own README with the full details and an MIT license.
 
 ## Plugins in this marketplace
 
@@ -17,6 +17,7 @@ All four plugins are for Windows. Each has its own README with the full details 
 | [guard-and-audit](#guard-and-audit) | A safety check before Claude's actions (secrets, private folders, risky commands) and a per-session log of what it did. | `/plugin install guard-and-audit@avatorl` |
 | [image-viewer](#image-viewer) | Shows the images Claude is working with in a Windows Terminal side pane, next to your chat. | `/plugin install image-viewer@avatorl` |
 | [side-pane](#side-pane) | A live pane that tracks failed and blocked tool calls, changed files and subagents. | `/plugin install side-pane@avatorl` |
+| [sound-and-toast](#sound-and-toast) | Short movie-quote sounds when Claude finishes, needs you or fails, plus Windows pop-ups when it is waiting. | `/plugin install sound-and-toast@avatorl` |
 | [status-line](#status-line) | A four-row status bar with context, cost, Git state and usage limits at a glance. | `/plugin install status-line@avatorl` |
 
 **Two of them work together:** guard-and-audit writes the log of blocked, asked-about and failed actions, and side-pane's Audit tab shows that log live, next to your chat. Without guard-and-audit, the Audit tab stays empty. Without side-pane, you can still read the log with `/guard-log-review`.
@@ -124,6 +125,25 @@ Then restart Claude Code, or run `/reload-plugins`.
 Nothing leaves your computer. The plugin has no network access and sends no telemetry.
 
 [Full details →](plugins/side-pane)
+
+---
+
+## sound-and-toast
+
+**Know what Claude is doing without watching the terminal.**
+
+A short movie line plays when Claude finishes, needs your approval, asks a question or hits an error, and a Windows pop-up appears if it is still waiting for you. `/sound on|alerts|off` and `/notifications on|off` control it.
+
+**Requirements:** Windows, [PowerShell 7](https://aka.ms/powershell), Claude Code.
+
+**Install**
+
+```
+/plugin install sound-and-toast@avatorl
+/sound on
+```
+
+Full details: [plugins/sound-and-toast](plugins/sound-and-toast)
 
 ---
 

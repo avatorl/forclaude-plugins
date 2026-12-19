@@ -19,6 +19,11 @@
       "description": "See images in Claude Code on Windows, in a Windows Terminal side pane (Sixel)."
     },
     {
+      "name": "sound-and-toast",
+      "source": "./plugins/sound-and-toast",
+      "description": "Movie-quote sounds for what Claude is doing (done, needs approval, failed) and Windows toast notifications when it is waiting for you or stopped by an error."
+    },
+    {
       "name": "side-pane",
       "source": "./plugins/side-pane",
       "description": "A live side pane with three tabs: Audit (failed and blocked tool calls), Changes (files Claude edited) and Agents (subagents and their run time)."

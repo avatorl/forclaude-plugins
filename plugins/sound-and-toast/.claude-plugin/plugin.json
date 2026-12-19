@@ -1,0 +1,22 @@
+{
+  "name": "sound-and-toast",
+  "version": "1.0.0",
+  "description": "Hear what Claude is doing: short movie-quote sounds for session start, prompts, approvals, failures and completion, plus Windows toast notifications when Claude is waiting for you or stopped by an error. Windows; needs PowerShell 7 (pwsh).",
+  "author": {
+    "name": "avatorl",
+    "url": "https://github.com/avatorl"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/sound-and-toast",
+  "repository": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/sound-and-toast",
+  "network": {
+    "hosts": []
+  },
+  "keywords": [
+    "sound",
+    "notifications",
+    "toast",
+    "hooks",
+    "windows"
+  ]
+}
