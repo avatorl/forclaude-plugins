@@ -8,17 +8,49 @@ This is one marketplace, named `avatorl`. Add it once, then install whichever pl
 /plugin marketplace add avatorl/forclaude-plugins
 ```
 
-All three plugins are for Windows. Each has its own README with the full details and an MIT license.
+All four plugins are for Windows. Each has its own README with the full details and an MIT license.
 
 ## Plugins in this marketplace
 
 | Plugin | What it does | Install |
 |---|---|---|
+| [guard-and-audit](#guard-and-audit) | A safety check before Claude's actions (secrets, private folders, risky commands) and a per-session log of what it did. | `/plugin install guard-and-audit@avatorl` |
 | [image-viewer](#image-viewer) | Shows the images Claude is working with in a Windows Terminal side pane, next to your chat. | `/plugin install image-viewer@avatorl` |
 | [side-pane](#side-pane) | A live pane that tracks failed and blocked tool calls, changed files and subagents. | `/plugin install side-pane@avatorl` |
 | [status-line](#status-line) | A four-row status bar with context, cost, Git state and usage limits at a glance. | `/plugin install status-line@avatorl` |
 
-Full details: [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [status-line](plugins/status-line)
+Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [status-line](plugins/status-line)
+
+---
+
+## guard-and-audit
+
+**A safety net for Claude Code, and a diary of what it did.**
+
+- **The guard** looks at every shell command and file action *before* it happens. It blocks the risky ones: reading password and key files, touching folders you've marked private, deleting whole folders outside your project, wiping a disk, or committing a secret to git. It asks you first before anything that could switch it off, such as changing Claude's settings or disabling a plugin.
+- **The audit log** writes down what Claude ran, what failed, and what the guard blocked or asked about, in one file per session.
+- **`/guard-log-review`** explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
+
+You choose what's private in a config file. The default protects the common cases, and its private folders are only examples until you add yours.
+
+**Why you might want it:** Claude can make mistakes or be tricked by text it reads. The guard is a second pair of eyes that is not an AI, and it works in auto mode too. It's a safety net, not a locked door: a command that hides what it does can get past it.
+
+**Requirements**
+- Windows 10 or 11
+- Python 3.10 or newer, run as `python`
+- Git, only for the commit check
+
+**Install**
+
+```
+/plugin install guard-and-audit@avatorl
+```
+
+Then restart Claude Code, or run `/reload-plugins`. If you already have your own guard or audit hooks in `settings.json`, remove them first, so nothing runs twice.
+
+Nothing leaves your computer. The plugin has no network access and sends no telemetry.
+
+[Full details and the config file →](plugins/guard-and-audit)
 
 ---
 
@@ -75,7 +107,7 @@ You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane
 **Requirements**
 - Windows
 - Claude Code (a recent version)
-- For the Audit tab only: audit hooks that write one log file per session, `~/.claude/audit/YYYY-MM/<session id>.log`. The other two tabs need nothing.
+- For the Audit tab only: the [guard-and-audit](#guard-and-audit) plugin, or your own hooks that write one log file per session, `~/.claude/audit/YYYY-MM/<session id>.log`. The other two tabs need nothing.
 
 **Install**
 

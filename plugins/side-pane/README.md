@@ -14,7 +14,7 @@ Nothing leaves your computer: the plugin has no network access and sends no tele
 
 - Windows (opening a file from the Changes tab uses Explorer)
 - Claude Code with plugin support for side panes (a recent version)
-- For the **Audit** tab only: the `audit.py` and `guard.py` hooks that write one log file per Claude session, `~/.claude/audit/YYYY-MM/<session id>.log`. They are not part of this plugin. Without them the Audit tab is simply empty. The other two tabs need nothing.
+- For the **Audit** tab only: the [guard-and-audit](../guard-and-audit) plugin from this marketplace (or your own hooks) writing one log file per Claude session, `~/.claude/audit/YYYY-MM/<session id>.log`. Without it the Audit tab is simply empty. The other two tabs need nothing.
 
 ## Install
 

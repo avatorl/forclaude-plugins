@@ -1,0 +1,16 @@
+{
+  "name": "guard-and-audit",
+  "version": "1.0.0",
+  "description": "A safety check that runs before Claude's tool calls (blocks secrets, private folders and dangerous commands) and a per-session activity log with a skill that reviews what was blocked. Windows; needs Python.",
+  "author": {
+    "name": "avatorl",
+    "url": "https://github.com/avatorl"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/guard-and-audit",
+  "repository": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/guard-and-audit",
+  "network": {
+    "hosts": []
+  },
+  "keywords": ["security", "guard", "audit", "logging", "hooks", "windows"]
+}

@@ -9,6 +9,11 @@
   },
   "plugins": [
     {
+      "name": "guard-and-audit",
+      "source": "./plugins/guard-and-audit",
+      "description": "A safety check before Claude's tool calls (blocks secrets, private folders and dangerous commands; asks before changes to Claude's settings) and a per-session activity log, with a skill that reviews what was blocked."
+    },
+    {
       "name": "image-viewer",
       "source": "./plugins/image-viewer",
       "description": "See images in Claude Code on Windows, in a Windows Terminal side pane (Sixel)."

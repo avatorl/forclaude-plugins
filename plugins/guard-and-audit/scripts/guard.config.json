@@ -1,0 +1,55 @@
+{
+  "_readme": "This is the plugin's DEFAULT config and the recommended starting set. guard.py has NO built-in lists: everything it protects comes from a config file. To change anything, copy this file to ~/.claude/guard-and-audit/guard.config.json and edit the copy (it replaces this default completely, and plugin updates leave it alone). A missing or malformed guard.config.json, or an unknown option name, makes the guard ASK about every call until fixed. Windows paths need doubled backslashes in JSON (C:\\x) or forward slashes (C:/x). ~ means your home folder. Names and paths accept * and ? wildcards and are compared in lower case. Keys starting with _ are comments.",
+
+  "_private_folders": "DENY (check A). Folders Claude must never read, list or change. Relative paths, junctions and symlinks leading there are caught too. match_name_in_text: also block any command whose TEXT contains the folder's name, ignoring spaces, punctuation and case (catches split or quoted spellings, but also blocks commands that merely mention the name). Use it only for distinctive names, never for common ones like 'Documents'.",
+  "private_folders": [
+    { "path": "D:/Clients", "match_name_in_text": false },
+    { "path": "~/Private Notes", "match_name_in_text": true }
+  ],
+
+  "_secret_file_names": "DENY (check B). File name patterns treated as secrets in any folder, matched against the file name only: .env files hold app passwords, id_* are SSH keys, .git-credentials/.netrc/.pgpass hold saved logins, .pfx/.p12/.jks/.keystore are key bundles. Add your own (e.g. password.txt, *.kdbx).",
+  "secret_file_names": [
+    ".env", ".env.*",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    ".git-credentials", ".netrc", "_netrc", ".pgpass", ".credentials.json",
+    "*.pfx", "*.p12", "*.jks", "*.keystore"
+  ],
+
+  "_secret_file_name_exceptions": "ALLOWED. Names that match secret_file_names but are templates without real values.",
+  "secret_file_name_exceptions": [".env*.example", ".env*.sample", ".env*.template", ".env*.dist"],
+
+  "_secret_folders": "DENY (check B). Folders whose whole contents are treated as secrets: where command-line tools keep logins. Plain path = that folder; */name = a folder with that name anywhere.",
+  "secret_folders": ["*/.ssh", "*/.aws", "*/.azure", "*/.gnupg", "*/.kube", "*/.config/gh"],
+
+  "_key_file_names": "DENY only if the file really contains a private key (check B reads the start of the file and looks for 'PRIVATE KEY'); ASK if it can't be checked. Public certificates with these names are allowed.",
+  "key_file_names": ["*.pem", "*.key", "*.crt", "*.cer", "*.der"],
+
+  "_self_protected_paths": "ASK before CHANGING (check C; reading is free). Files or folders that control Claude or git's safety checks (~/.claude/plugins holds the installed copy of every plugin, this one included). Plain path = that file/folder (junctions resolved); */name = anywhere. The plugin's folder and ~/.claude/guard-and-audit are always protected, even if missing here. Add your global git hooks folder (git config --global core.hooksPath).",
+  "self_protected_paths": [
+    "~/.claude/hooks",
+    "~/.claude/guard-and-audit",
+    "~/.claude/plugins",
+    "*/.claude/settings.json",
+    "*/.claude/settings.local.json",
+    "~/.claude.json",
+    "~/.gitconfig",
+    "*/.git/hooks",
+    "*/.git/config"
+  ],
+
+  "_self_protected_file_names": "ASK before CHANGING (check C; reading is free) a file with this name in ANY folder. CLAUDE.md files are instructions Claude follows. Note: a shell command that only mentions such a name (e.g. a commit message) can ask too.",
+  "self_protected_file_names": ["CLAUDE.md"],
+
+  "_self_protected_text": "ASK (check C) when a shell command that isn't read-only CONTAINS one of these texts. Fallback for spellings the guard can't resolve to a real path (paths built from variables, alias folder names). / and \\ are interchangeable. Keep the texts distinctive.",
+  "self_protected_text": [
+    ".claude/settings",
+    ".claude/hooks",
+    ".claude/guard-and-audit",
+    ".claude/plugins",
+    ".claude/claude.md",
+    ".claude.json",
+    ".git/hooks",
+    ".git/config",
+    ".gitconfig"
+  ]
+}

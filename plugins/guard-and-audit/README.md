@@ -1,0 +1,119 @@
+# guard-and-audit
+
+**A safety net for Claude Code, and a diary of what it did.**
+
+When Claude works for you, it can read files, run commands and change things. This plugin adds:
+
+- **The guard.** It looks at every action *before* it happens and blocks the risky ones: reading a file full of passwords, touching a folder you've marked private, deleting a whole folder outside your project, wiping a disk, or saving a secret into git. It asks you first before anything that could switch the guard itself off, such as changing Claude's settings or disabling a plugin.
+- **The audit log.** It writes down what Claude ran, what failed, and every time the guard blocked or asked. Each Claude session gets its own log file, so you can look back at exactly what one session did.
+- **A review skill, `/guard-log-review`.** It reads those logs and explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
+
+**Why you might want it:** Claude is helpful, but it can make mistakes, or be tricked by text it reads. The guard is a second pair of eyes that is not an AI: plain rules that work the same way every time, even in auto mode.
+
+**It is a safety net, not a locked door.** The guard reads the *text* of a command and the path of a file. A command that hides what it does (a path built from variables, encoded text, a helper script) can get past it. For real isolation, use file permissions or a separate machine.
+
+Nothing leaves your computer: the plugin has no network access and sends no telemetry.
+
+## What you need
+
+- Windows 10 or 11
+- Python 3.10 or newer, started as `python` (check with `python --version`; the Microsoft Store placeholder that opens the Store doesn't count)
+- Claude Code
+- Git, only for the commit check
+
+## Install
+
+```
+/plugin marketplace add avatorl/forclaude-plugins
+/plugin install guard-and-audit@avatorl
+```
+
+Then restart Claude Code, or run `/reload-plugins`. To see it working, ask Claude to read a file named `.env`: the guard should block it with a message that starts with "⛔ GUARD DENIED".
+
+**If you already run your own guard or audit hooks** in `~/.claude/settings.json`, remove those entries first. Otherwise every action is checked and logged twice.
+
+## Make it yours: the config file
+
+The guard has no built-in lists. What it protects comes from `guard.config.json`. The plugin ships a default that covers the common cases: password and key files, cloud login folders, Claude's own settings and plugins, and git's safety hooks. Its two private-folder entries (`D:/Clients` and `~/Private Notes`) are **only examples**: nothing real is protected there until you put in your own folders.
+
+To change anything:
+
+1. Copy the plugin's `scripts/guard.config.json` to `~/.claude/guard-and-audit/guard.config.json`. (`/plugin` shows where the plugin is installed, or ask Claude to copy it.)
+2. Edit your copy. It replaces the default completely, and plugin updates never touch it.
+
+Every option is explained inside the file. Good first changes:
+
+- Add your private folders to `private_folders`.
+- Add your own secret file names to `secret_file_names`, for example `password.txt` or `*.kdbx`.
+- If you use a global git hooks folder, add it to `self_protected_paths`.
+
+If the config is missing or has a typo, the guard **asks about every action** until it's fixed, so a mistake never silently turns protection off. Changing your config file asks you first, so Claude can't quietly loosen it.
+
+## The logs
+
+Each session writes to `~/.claude/audit/YYYY-MM/<session id>.log`, one line per action: time, session id, what happened (`ok`, `FAIL`, `DENY` or `ASK`), tool, folder, and the command or file name (never file contents). Secrets that look like keys, tokens or passwords are replaced by `[REDACTED]` first, but other formats can slip through, so treat the logs as private.
+
+Only the four newest month folders are kept. When a fifth month starts, the oldest folder is deleted.
+
+The log is for looking things up afterwards. It isn't complete (file reads, searches and what a script did inside aren't logged) and it isn't tamper-proof.
+
+The [side-pane](../side-pane) plugin from the same marketplace shows the current session's log live, in its Audit tab.
+
+## Reviewing what the guard did
+
+Type `/guard-log-review`, optionally with `deny` (default), `ask` or `both`, and a period: `today`, `7d`, `30d`, `this month`, `all`. It reads every session's log, including closed ones, and explains the results in plain language. It only suggests changes; it edits nothing unless you ask.
+
+## If something goes wrong
+
+- **Every action is blocked** with a message about `onFailure`: the guard couldn't start or crashed, usually because `python` isn't found. Fix Python, or switch the plugin off in `/plugin` (that menu isn't checked by the guard) until it's fixed.
+- **Every action asks** with "guard.config.json can't be used": your config file has a typo. The message names the problem.
+- **Too many prompts**: run `/guard-log-review ask` to see which rule causes them and how to narrow it.
+
+---
+
+## Technical details
+
+### The hooks
+
+The plugin's `hooks/hooks.json` registers three hooks. Each runs `python -I -S` (isolated mode: no user site packages, no `PYTHONPATH`) on a script in `scripts/`, found through `${CLAUDE_PLUGIN_ROOT}`.
+
+- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep and Glob. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). Errors it catches itself, including malformed input, become "ask". Other tools (MCP servers, web access) are not checked.
+- **`audit.py`**, on `PostToolUse` and `PostToolUseFailure` for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. It runs in the background, never delays Claude, blocks nothing, and silently skips a line it can't write.
+- **`hooklib.py`** is a library both scripts use: secret redaction, and the log writer. Hooks and subagents of one session can write at the same moment, so writers take turns through a lock file (`~/.claude/audit/.lock`). A writer waits at most 2 seconds, then skips its line, so a stuck lock never holds up the guard. The guard prints its answer before it writes the log line.
+
+### The guard's checks
+
+| Check | What it does |
+|---|---|
+| A. Private folders | Blocks reading, listing or changing the folders in `private_folders`, including through relative paths, junctions and symlinks |
+| B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key |
+| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free |
+| D. Folder deletion | Blocks deleting a whole folder outside the project; asks when the target can't be worked out |
+| E. Dangerous commands | Blocks skipping git's safety checks, piping a download into a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
+| F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
+
+Where several checks fire, deny wins over ask. Each check is explained in the comments of `scripts/guard.py`.
+
+### Config lookup
+
+1. `GUARD_AND_AUDIT_CONFIG` environment variable, for the tests. It is honored only for a file inside the plugin's own folder, so it can't point the guard at a weaker config elsewhere.
+2. `~/.claude/guard-and-audit/guard.config.json`, your own copy.
+3. The plugin's `scripts/guard.config.json`.
+
+The plugin's folder and `~/.claude/guard-and-audit` are always self-protected, even if the config leaves them out.
+
+### Files
+
+| File | What it is |
+|---|---|
+| `scripts/guard.py` | The guard |
+| `scripts/audit.py` | The activity logger |
+| `scripts/hooklib.py` | Redaction and the per-session log writer |
+| `scripts/guard.config.json` | The default config |
+| `hooks/hooks.json` | Registers the three hooks |
+| `skills/guard-log-review/SKILL.md` | The review skill |
+| `tests/test_guard.py`, `tests/test_hooklib.py` | Regression tests; run from the plugin's folder with `python -I -S tests/test_guard.py` and `python -I -S tests/test_hooklib.py`. They use throw-away folders and `tests/test_config.json`, never your own config or logs |
+
+## License
+
+MIT

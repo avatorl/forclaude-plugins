@@ -1,0 +1,800 @@
+# =====================================================================================================================
+#  guard.py: Claude Code's safety check that runs BEFORE a tool call
+# =====================================================================================================================
+#
+#  WHAT IT IS
+#  Before Claude runs a shell command or touches a file, Claude Code gives this script a description of what Claude is
+#  about to do. The script looks at it and gives one of three answers:
+#    - say nothing:   the action goes ahead (Claude's normal permission rules still apply).
+#    - "ask":         Claude Code stops and asks YOU to approve or refuse the action. This is an approval prompt, not a block.
+#    - "deny":        the action is blocked. Claude is told why and has to find another way. This is the only answer
+#                     that prevents something.
+#
+#  WHAT IT IS NOT
+#  It is a safety net against ordinary mistakes, not a locked door. It reads the TEXT of a command and the path of a
+#  file. It cannot know what a script or program will do once it runs, so a command that hides its intent (paths built
+#  from variables, encoded text, a helper script) can get past it. Real isolation needs file permissions or a separate
+#  machine (virtual machine / container).
+#
+#  THE CHECKS, IN PLAIN WORDS (each is explained again where it is implemented below)
+#    A. Private folders: anything aimed at the folders you list in guard.config.json is blocked.
+#    B. Secret files: password, key and login files (".env" files, SSH keys, cloud login folders...) are blocked.
+#       Certificate-style files (.pem, .key, .crt...) are blocked only if they really contain a private key.
+#    C. Self-protection: changing Claude's settings, these hook scripts, or the global git hooks asks you first, so
+#       Claude can't quietly switch the guard off. Paths are "resolved": shortcut folders (Windows junctions) that point
+#       at the same files are recognized too. Simply reading those files is allowed.
+#    D. Folder deletion: deleting a whole folder outside the project Claude is working in is blocked.
+#    E. Dangerous commands: skipping git's safety checks, running a script straight from the internet, and formatting a
+#       disk are blocked. Overwriting history on a server ("force push") and switching a plugin off with the claude
+#       command line (which could switch this guard off) ask.
+#    F. Committing secrets: before "git commit", the content about to be saved is scanned for real keys and tokens.
+#       If the scan itself fails or can't cover everything, you are asked instead of it silently passing.
+#
+#  Where several checks fire, "deny" always wins over "ask".
+#
+#  YOUR PERSONAL SETTINGS: guard.config.json
+#  Every list of folders, files and names the guard protects lives in guard.config.json, so this script can be shared
+#  as is. The plugin ships a default guard.config.json (the recommended starting set; it explains every option). To use
+#  your own, copy it to ~/.claude/guard-and-audit/guard.config.json and edit that copy: it replaces the default
+#  completely and survives plugin updates. A missing, unreadable or malformed config file (or an unknown or old option
+#  name) makes the guard ask about EVERY call, with the error as reason, until it is fixed, so deleting the file or a
+#  typo can't silently disable protection. The plugin's own folder and ~/.claude/guard-and-audit are always
+#  self-protected (check C): changing them asks you first.
+#
+#  HOW IT IS WIRED (technical)
+#  Registered by the plugin's hooks/hooks.json under PreToolUse for the tools Bash, PowerShell, Read, Edit, Write,
+#  MultiEdit, NotebookEdit, Grep and Glob (not for other tools or MCP servers). Run as
+#      python -I -S "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py"
+#  with "onFailure": "block": if this script can't start, crashes or takes longer than its 10-second timeout, Claude
+#  Code blocks the tool call instead of letting it through ("fail closed"). Bugs caught inside the script become "ask".
+#  Input: JSON on stdin (tool_name, tool_input, cwd = Claude's current folder). Output: JSON with permissionDecision.
+#  Every deny/ask is also written to the diagnostic log ~/.claude/audit/YYYY-MM/<session id>.log (see hooklib.py).
+#  Regression tests: tests/test_guard.py (python -I -S tests/test_guard.py, from the plugin's folder).
+# =====================================================================================================================
+import fnmatch, json, os, re, shlex, subprocess, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import hooklib  # noqa: E402  (log writing and secret redaction, shared with audit.py)
+
+HOME = os.path.expanduser("~")
+TEMP = os.environ.get("TEMP") or os.path.join(HOME, "AppData", "Local", "Temp")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+#  Turning any spelling of a path into one comparable form
+# ---------------------------------------------------------------------------------------------------------------------
+#  The same file can be written many ways: C:\Users\me\x, c:/users/me/x, ~/x, $env:USERPROFILE\x, /c/Users/me/x (Git Bash),
+#  a path relative to the current folder, or a path through a "junction" (a Windows shortcut folder that points at
+#  another folder). canon() turns all of them into one lower-case form with forward slashes and the junctions followed,
+#  so a rule written once catches every spelling.
+
+def canon(p):
+    """Real location of a path: junctions/links followed, lower case, forward slashes, no trailing slash."""
+    try:
+        p = os.path.realpath(p)
+    except (OSError, ValueError):
+        p = os.path.abspath(p)
+    return p.replace("\\", "/").rstrip("/").lower()
+
+
+_HOME_VARS = ("$env:userprofile", "${env:userprofile}", "%userprofile%", "${home}", "$home", "~")
+_TEMP_VARS = ("$env:temp", "${env:temp}", "%temp%", "$tmpdir", "${tmpdir}", "/tmp")
+
+
+def resolve(p, cwd):
+    """A path as typed in a command or tool call -> canon() form. None if it depends on a variable we can't know."""
+    p = p.strip().strip("\"'").replace("\\", "/")
+    if not p:
+        return None
+    low = p.lower()
+    for vars_, base in ((_HOME_VARS, HOME), (_TEMP_VARS, TEMP)):
+        for var in vars_:
+            if low == var or low.startswith(var + "/"):
+                p = base.replace("\\", "/") + p[len(var):]
+                break
+        else:
+            continue
+        break
+    if re.search(r"[$%`]", p):          # still contains a variable: unknown at this point
+        return None
+    m = re.match(r"^(?:/mnt)?/([a-zA-Z])(/|$)(.*)", p)  # Git Bash / WSL style /c/Users -> c:/Users
+    if m:
+        p = f"{m.group(1)}:/{m.group(3)}"
+    if not re.match(r"^[a-zA-Z]:", p):
+        if p.startswith("/"):            # other POSIX root paths (/usr, /etc): not a Windows place
+            return "/" + p.strip("/").lower()
+        p = os.path.join(cwd, p)
+    return canon(p)
+
+
+def inside(path, root):
+    """True if path is root itself or anything under it."""
+    return path == root or path.startswith(root + "/")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+#  Loading your personal settings (guard.config.json)
+# ---------------------------------------------------------------------------------------------------------------------
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+PLUGIN_DIR = os.path.dirname(SCRIPT_DIR)                              # the plugin's folder; scripts/ sits inside it
+USER_CONFIG_DIR = os.path.join(HOME, ".claude", "guard-and-audit")    # your own config lives here (survives updates)
+
+
+def find_config_file():
+    """Your own ~/.claude/guard-and-audit/guard.config.json if it exists, else the default shipped next to this script.
+    GUARD_AND_AUDIT_CONFIG overrides both, for the tests. It is honored only for a file inside the plugin's own
+    (self-protected) folder, so an environment variable can't point the guard at a weaker config somewhere else."""
+    override = os.environ.get("GUARD_AND_AUDIT_CONFIG")
+    if override:
+        plugin = os.path.realpath(PLUGIN_DIR).lower()
+        if os.path.realpath(override).lower().startswith(plugin + os.sep):
+            return override
+    mine = os.path.join(USER_CONFIG_DIR, "guard.config.json")
+    return mine if os.path.exists(mine) else os.path.join(SCRIPT_DIR, "guard.config.json")
+
+
+CONFIG_FILE = find_config_file()
+CONFIG_DEFAULTS = {"private_folders": [], "self_protected_paths": [], "self_protected_file_names": [],
+                   "self_protected_text": [], "secret_folders": [], "secret_file_names": [],
+                   "secret_file_name_exceptions": [], "key_file_names": []}
+# Old key names: using one is an error (asks about every call) so a renamed rule can't silently stop working.
+RENAMED_KEYS = {"extra_secret_file_names": "secret_file_names", "extra_secret_folders": "secret_folders"}
+
+
+def config_path(p):
+    """A path from the config file: ~ and %VARIABLES% / $VARIABLES expanded."""
+    return os.path.expanduser(os.path.expandvars(p))
+
+
+def load_config():
+    """Returns (settings, error). Missing, unreadable or malformed file = empty settings + error message (decide()
+    then asks about every call, so deleting the file or a typo can't silently switch protection off)."""
+    cfg = {k: list(v) for k, v in CONFIG_DEFAULTS.items()}
+    if not os.path.exists(CONFIG_FILE):
+        return cfg, f"guard.config.json is missing ({CONFIG_FILE}); reinstall the plugin or restore your own copy"
+    try:
+        with open(CONFIG_FILE, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("top level must be a JSON object { ... }")
+        for key in data:
+            if key in RENAMED_KEYS:
+                raise ValueError(f'"{key}" was renamed to "{RENAMED_KEYS[key]}"')
+            if not key.startswith("_") and key not in CONFIG_DEFAULTS:
+                raise ValueError(f'unknown option "{key}" (comments must start with _)')
+        for key in CONFIG_DEFAULTS:
+            val = data.get(key, [])
+            if not isinstance(val, list):
+                raise ValueError(f'"{key}" must be a list [ ... ]')
+            for item in val:
+                if key == "private_folders":
+                    if not (isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip()):
+                        raise ValueError('each "private_folders" entry needs a "path" text')
+                elif not (isinstance(item, str) and item.strip()):
+                    raise ValueError(f'"{key}" entries must be non-empty texts')
+            cfg[key] = val
+        return cfg, None
+    except (OSError, ValueError) as e:
+        return {k: list(v) for k, v in CONFIG_DEFAULTS.items()}, f"guard.config.json can't be used ({e})"
+
+
+CONFIG, CONFIG_ERROR = load_config()
+
+
+def path_rules(entries):
+    """Config paths -> rules. A plain path is resolved to its real location (junctions followed). A path with * or ?
+    is a wildcard pattern matched against the full resolved path, e.g. */.git/hooks = a .git/hooks folder anywhere."""
+    rules = []
+    for e in entries:
+        p = config_path(e)
+        if any(c in p for c in "*?["):
+            rules.append(("pattern", p.replace("\\", "/").rstrip("/").lower()))
+        else:
+            rules.append(("exact", canon(p)))
+    return rules
+
+
+def path_matches(path, rules):
+    """True if path is one of the rules' files/folders or lies inside one."""
+    return bool(path) and any(inside(path, r) if kind == "exact"
+                              else fnmatch.fnmatchcase(path, r) or fnmatch.fnmatchcase(path, r + "/*")
+                              for kind, r in rules)
+
+
+def name_matches(name, patterns):
+    """True if a file name (lower case) matches one of the wildcard patterns (lower case)."""
+    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+#  Splitting a command line into pieces
+# ---------------------------------------------------------------------------------------------------------------------
+#  A single command line can run several commands, joined by ; && || or | (a "pipe" passes one command's output to the
+#  next). The guard looks at each part separately. "Words" are the individual arguments of a command.
+
+SEGMENT = re.compile(r"&&|\|\||[;|\n]")
+
+
+def words(seg, posix=True):
+    """Split one command into its arguments, respecting quotes and keeping Windows backslashes."""
+    try:
+        lx = shlex.shlex(seg, posix=posix)
+        lx.whitespace_split, lx.escape, lx.commenters = True, "", ""
+        return [w.strip("\"'") for w in lx]
+    except ValueError:
+        return seg.split()
+
+
+def path_candidates(seg):
+    """Every piece of a command that could be a file or folder name. Quoted text is split further, so a path inside
+    e.g. python -c "open('C:/x/y')" is found too. Over-collecting is fine: unrelated words simply match no rule."""
+    out = []
+    for w in words(seg):
+        for piece in re.split(r"[\s;|&<>()=,\"'`]+", w):
+            if piece.startswith("-") and ":" in piece:      # PowerShell -Path:C:\x
+                piece = piece.split(":", 1)[1]
+            piece = piece.rstrip(",")
+            if piece and not piece.startswith("-") and "://" not in piece:
+                out.append(piece)
+    return out[:300]
+
+
+def cd_target(seg):
+    """If this part of the command changes the current folder (cd / Set-Location / pushd), return where to."""
+    m = re.match(r"^\s*(?:cd|pushd|set-location|sl|chdir)(?:\s+(?:-path|-literalpath)\b)?\s+(.+?)\s*$", seg, re.I)
+    return m.group(1).strip().strip("\"'") if m else None
+
+
+# =====================================================================================================================
+#  CHECK A: private folders
+# =====================================================================================================================
+#  Two ways to notice them:
+#   1. Text: the folder name appears anywhere in the command, ignoring spaces, slashes and capitals. Crude, but it also
+#      catches paths split across quotes. A command that merely MENTIONS the name is blocked too (accepted trade-off).
+#   2. Location: a path in the command or tool call, once resolved (relative paths, junctions), lies inside the folder.
+#      This catches "cd <private folder>" followed by a plain relative file name, and junction aliases.
+#  Method 1 is used only for folders with "match_name_in_text": true in guard.config.json.
+#  Note: searching a PARENT folder (e.g. Grep over a whole drive) is not checked file by file.
+
+def squash(s):
+    """Lower case, only letters, digits and '!': 'E:\\!!! My_Docs' -> 'e!!!mydocs'."""
+    return re.sub(r"[^a-z0-9!]", "", s.lower())
+
+
+PROTECTED = {f["path"]: canon(config_path(f["path"])) for f in CONFIG["private_folders"]}
+_PROTECTED_TEXT = {squash(os.path.basename(config_path(f["path"]).rstrip("/\\"))): f["path"]
+                   for f in CONFIG["private_folders"] if f.get("match_name_in_text")}
+_PROTECTED_TEXT.pop("", None)
+
+
+def protected_text(s):
+    """Method 1: the configured name of a private folder whose name appears anywhere in the text, else None."""
+    squashed = squash(s)
+    return next((name for key, name in _PROTECTED_TEXT.items() if key in squashed), None)
+
+
+def protected_path(path):
+    """Method 2: the configured name of the private folder a resolved path lies in, else None."""
+    return next((name for name, root in PROTECTED.items() if path and inside(path, root)), None)
+
+
+# =====================================================================================================================
+#  CHECK B: secret files and login folders
+# =====================================================================================================================
+#  All lists come from guard.config.json (the default guard.config.json shipped with the plugin is the recommended set):
+#    secret_file_names            blocked by name, any folder (.env files, SSH keys, saved-login files, key bundles)
+#    secret_file_name_exceptions  names that look like secrets but are templates (.env.example ...): allowed
+#    secret_folders               folders where tools keep logins (.ssh, .aws ...): everything inside is blocked
+#    key_file_names               certificate-style files (.pem .key .crt ...): often harmless public certificates, so
+#                                 the start of the file is checked: blocked only if it contains "PRIVATE KEY", and
+#                                 you are asked if it can't be checked
+#  Because paths are resolved first, "cat credentials" while already inside ~/.aws is caught too.
+#  Limits: secrets kept under ordinary file names (notes.txt) can't be recognized; broad searches are not checked
+#  file by file.
+
+SECRET_DIRS = path_rules(CONFIG["secret_folders"])
+SECRET_NAMES = [p.lower() for p in CONFIG["secret_file_names"]]
+SECRET_EXCEPTIONS = [p.lower() for p in CONFIG["secret_file_name_exceptions"]]
+KEY_NAMES = [p.lower() for p in CONFIG["key_file_names"]]
+
+
+def holds_private_key(path):
+    """True / False after reading the start of the file; None if it can't be read (missing, folder, no access)."""
+    try:
+        with open(path, "rb") as f:
+            return b"PRIVATE KEY" in f.read(262144)
+    except OSError:
+        return None
+
+
+def secret_check(path, unknown_cert="ask"):
+    """Rule B for one resolved path. unknown_cert: answer when a certificate-style file can't be inspected."""
+    if not path:
+        return None
+    if path_matches(path, SECRET_DIRS):
+        return "deny", f"credentials folder ({path})"
+    name = path.rsplit("/", 1)[-1].lower()
+    if name_matches(name, SECRET_NAMES) and not name_matches(name, SECRET_EXCEPTIONS):
+        return "deny", f"secrets file ({name})"
+    if name_matches(name, KEY_NAMES):
+        pk = holds_private_key(path)
+        if pk:
+            return "deny", f"private key file ({name})"
+        if pk is None and unknown_cert:
+            return unknown_cert, f"key/certificate file {name} could not be checked for a private key"
+    return None
+
+
+# =====================================================================================================================
+#  CHECK C: self-protection (Claude's settings, hook scripts, global git hooks)
+# =====================================================================================================================
+#  An AI agent should not be able to silently rewrite the rules that watch it. Any CHANGE to these asks you first:
+#    - the plugin's folder (scripts, hooks.json, default config) and ~/.claude/guard-and-audit (your own config):
+#      ALWAYS, even if the config forgets them
+#    - "self_protected_paths" in guard.config.json: files/folders, plain or wildcard (*/.git/hooks = any repository's
+#      hooks). The default config lists Claude's settings, ~/.claude/hooks, ~/.claude.json, ~/.gitconfig, .git/hooks
+#      and .git/config (all can switch Claude's or git's checks off)
+#    - "self_protected_file_names": file names in ANY folder (e.g. CLAUDE.md: instructions Claude follows)
+#  Paths are compared by their REAL location, so a junction or symlink that leads to ~/.claude/hooks under another
+#  name is recognized as the same folder. For spellings that can't be resolved (paths built from variables), any
+#  words listed under "self_protected_text" in guard.config.json also count.
+#  Shell commands: a command part that names one of these places asks, unless it only READS (cat, type, Get-Content,
+#  grep, ls, git diff/log/status...) and writes no file (no ">"). Reading with the Read tool is never affected.
+
+GUARD_DIR = canon(PLUGIN_DIR)                                       # the safety floor: always protected
+CFG_PATHS = [("exact", GUARD_DIR), ("exact", canon(USER_CONFIG_DIR))] + path_rules(CONFIG["self_protected_paths"])
+CFG_NAMES = [p.lower() for p in CONFIG["self_protected_file_names"]]
+# Text fallback for spellings the path resolver can't see (e.g. inside a variable-built path). / and \ are the same.
+_CFG_WORDS = [r"[/\\]+".join(re.escape(part) for part in re.split(r"[/\\]+", w.lower()))
+              for w in CONFIG["self_protected_text"]]
+CFG_TEXT = re.compile("|".join(_CFG_WORDS)) if _CFG_WORDS else None
+READ_ONLY_CMDS = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr",
+                  "select-string", "sls", "ls", "dir", "get-childitem", "gci", "get-item", "gi", "test-path", "diff",
+                  "fc", "wc", "stat", "file", "realpath", "readlink", "get-filehash", "resolve-path", "echo"}
+READ_ONLY_GIT = {"diff", "log", "status", "show", "blame", "ls-files", "rev-parse"}
+
+
+def is_config(path):
+    """True if a resolved path is self-protected: inside a protected folder, or a protected file name."""
+    if not path:
+        return False
+    name = path.rsplit("/", 1)[-1].lower()
+    return path_matches(path, CFG_PATHS) or name_matches(name, CFG_NAMES)
+
+
+def read_only(seg):
+    """True if this command part only reads: a known read-only program and no output redirection (> or >>)."""
+    w = words(seg)
+    if not w or ">" in seg:
+        return False
+    prog = w[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
+    if prog == "git":
+        sub = next((x for x in w[1:] if not x.startswith("-")), "")
+        return sub.lower() in READ_ONLY_GIT
+    return prog in READ_ONLY_CMDS
+
+
+# =====================================================================================================================
+#  CHECK D: deleting whole folders
+# =====================================================================================================================
+#  Recognizes the usual "delete a folder and everything in it" commands:
+#    rm -r / rm -rf (Linux style), Remove-Item -Recurse (PowerShell; also -Recurse:$true and short forms like -r),
+#    rd /s and rmdir /s (Windows Command Prompt).
+#  Allowed: targets inside the folder Claude is working in, and Claude's own temp area (%TEMP%\claude).
+#  Asks:    targets elsewhere in %TEMP%, or targets that can't be worked out (built from variables, after a "cd").
+#  Blocks:  everything else, and deleting the working folder itself.
+#  Targets are resolved, so a junction inside the project that points elsewhere is judged by where it really points.
+#  Limits: deleting things INSIDE the project is allowed; wildcards and scripts are not fully understood.
+
+PS_RM = {"remove-item", "rm", "ri", "del", "erase", "rd", "rmdir"}
+PS_VALUE_PARAMS = ("-include", "-exclude", "-filter", "-credential", "-stream")
+TEMP_ROOT = canon(TEMP)
+CLAUDE_TEMP = canon(os.path.join(TEMP, "claude"))
+
+
+def recursive_targets(seg, powershell):
+    """If this command part deletes recursively, return the list of targets (or ["."]), else None."""
+    toks = words(seg, not powershell)
+    toks = [t.rstrip(",") for t in toks]
+    while toks and (toks[0] in ("sudo", "command", "&") or re.match(r"^\w+=", toks[0])):
+        toks = toks[1:]
+    while len(toks) > 1 and toks[0].lower() in ("cmd", "cmd.exe") and toks[1].lower() in ("/c", "/k"):
+        toks = toks[2:]
+    if not toks:
+        return None
+    prog = toks[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
+    rec, targets, skip = False, [], False
+    if prog == "rm" and not powershell:
+        for a in toks[1:]:
+            if a == "--recursive" or re.match(r"^-[a-zA-Z]*[rR][a-zA-Z]*$", a):
+                rec = True
+            elif not a.startswith("-"):
+                targets.append(a)
+    elif prog in PS_RM:
+        for a in toks[1:]:
+            al = a.lower()
+            if skip:
+                skip = False
+                continue
+            name, _, value = al.partition(":")
+            if al in ("/s", "-s") or (name.startswith("-r") and "recurse".startswith(name[1:])):
+                rec = value not in ("$false", "false", "0")      # -Recurse:$false means NOT recursive
+            elif al.startswith(PS_VALUE_PARAMS):
+                skip = ":" not in al
+            elif al.startswith("-") or (al.startswith("/") and len(al) == 2):
+                continue
+            else:
+                targets.append(a)
+    if not rec:
+        return None
+    return targets or ["."]
+
+
+def delete_check(target, cwd, cwd_known):
+    """Decision for one recursive-delete target (None = allowed). cwd_known is False after a "cd" that couldn't be
+    resolved: a relative target is then of unknown location."""
+    path = resolve(target, cwd)
+    if path is None or (not cwd_known and not re.match(r"^([a-z]:|[/\\~$%])", target, re.I)):
+        return "ask", f"recursive delete; can't tell where '{target}' is"
+    if path == cwd or not (inside(path, cwd) or inside(path, TEMP_ROOT)) or path == TEMP_ROOT:
+        return "deny", f"recursive delete outside the project: '{target}' ({path})"
+    if inside(path, TEMP_ROOT) and not inside(path, CLAUDE_TEMP) and not inside(path, cwd):
+        return "ask", f"recursive delete in the shared temp folder: '{target}'"
+    return None
+
+
+# =====================================================================================================================
+#  CHECK E: dangerous commands
+# =====================================================================================================================
+#  Git runs "hooks" (small check scripts) before commits and pushes, for example a secret scanner. These rules stop
+#  Claude from switching them off, from disabling this plugin through the claude command line, and from a few
+#  commands that can't be undone. They match command TEXT, so quoting such a command in a document can trigger them
+#  too.
+
+DANGEROUS = [  # (pattern on the lower-case command, decision, explanation shown to Claude and you)
+    # git commit --no-verify / -n, git push --no-verify: run without the safety checks.
+    (r"\bgit\b[^;&|\n]*\s--no-verify\b", "deny", "git --no-verify skips git's safety checks (hooks)"),
+    (r"\bgit\b[^;&|\n]*\scommit\b[^;&|\n]*\s-[a-z]*n[a-z]*\b", "deny",
+     "git commit -n skips git's safety checks (hooks)"),
+    # git -c core.hooksPath=... (one-off) or git config core.hooksPath ... (permanent) points git at other/no hooks.
+    (r"\bgit\b[^;&|\n]*\s(-c\s*|--config-env[= ])core\.hookspath", "deny",
+     "overriding core.hooksPath switches off git's safety checks"),
+    (r"\bgit\b[^;&|\n]*\sconfig\b[^;&|\n]*(--unset(-all)?\s+core\.hookspath|\score\.hookspath\s*[=\s]\s*[^\s;&|-])",
+     "deny", "changing core.hooksPath switches off git's safety checks"),
+    (r"\bgit_config_(parameters|count|key_\d+)\b[^\n]*hookspath", "deny",
+     "overriding core.hooksPath switches off git's safety checks"),
+    # Downloading a script and running it straight away, without anyone seeing it.
+    (r"\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^;\n]*\|\s*(sudo\s+)?(sh|bash|zsh|iex|invoke-expression|pwsh|powershell|python3?)\b",
+     "deny", "download piped straight into a shell"),
+    (r"\b(iex|invoke-expression)\s*\(?\s*(\(\s*)?(irm|iwr|invoke-restmethod|invoke-webrequest|new-object\s+(system\.)?net\.webclient)",
+     "deny", "download executed with Invoke-Expression"),
+    # Wiping a disk.
+    (r"(^|[\s;&|(])(format\s+[a-z]:|format-volume\b|clear-disk\b|initialize-disk\b|diskpart\b|mkfs(\.\w+)?\b)",
+     "deny", "disk formatting"),
+    # Force push: replaces history on the server; others' work can be lost. "+branch" is the short form;
+    # --force-with-lease is the safer variant and is allowed.
+    (r"\bgit\b[^;&|\n]*\spush\b[^;&|\n]*(\s--force(?!-with-lease)\b|\s-[a-z]*f[a-z]*\b|\s\+\S|\s--mirror\b)",
+     "ask", "git force push (rewrites history on the server)"),
+    # "claude plugin disable/uninstall ..." or "claude plugin marketplace remove ..." switches plugins off without
+    # touching a protected file by name, so this guard could be turned off that way. Applies to every plugin.
+    (r"\bclaude(\.exe)?\b[^;&|\n]*\splugins?\s+(disable|uninstall|remove|rm|marketplace\s+(remove|rm))\b", "ask",
+     "command disables or removes a Claude Code plugin (could switch this guard off)"),
+]
+
+
+# =====================================================================================================================
+#  CHECK F: scanning a commit for secrets before it is made
+# =====================================================================================================================
+#  "git commit" saves changes into the project's history; once pushed, a leaked key is public and hard to remove.
+#  When a command contains "git commit", the guard asks git which lines are about to be committed and looks for
+#  well-known key formats (private keys, AWS/GitHub/Anthropic/OpenAI/Slack/Google/Azure keys) and secret file names.
+#    - found:                                  deny
+#    - git couldn't be asked, timed out, or the content was too big to scan fully: ask (never silently "clean")
+#  This is an EARLY WARNING only: it guesses the content from the command text before the commit exists, and only
+#  for commits Claude makes. For a real check of every commit, also run a dedicated secret scanner (for example
+#  gitleaks) as a git pre-commit hook. Broad "looks like a password" rules are left out on purpose: they mostly flag
+#  test data, and dedicated scanners handle generic secrets with better rules and allow-lists.
+
+SECRET_STRONG = [
+    ("private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY")),
+    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{50,}")),
+    ("Anthropic/OpenAI key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("Azure storage key", re.compile(r"AccountKey=[A-Za-z0-9+/=]{40,}")),
+]
+MAX_UNTRACKED, MAX_FILE, MAX_DIFF = 200, 1_000_000, 5_000_000
+GIT_BUDGET = 6.0  # seconds for all git calls together; the hook itself times out at 10 s
+# git options that take a value as the NEXT word (so that word is not mistaken for a file name)
+COMMIT_VALUE_OPTS = {"-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message",
+                     "--author", "--date", "-t", "--template", "--fixup", "--squash", "--cleanup", "-S",
+                     "--trailer", "--pathspec-from-file"}
+GIT_GLOBAL_VALUE_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+
+
+class ScanIncomplete(Exception):
+    """The scan couldn't cover everything; the message says why. Turns into "ask", never into "clean"."""
+
+
+def git_commits(cmd, cwd, powershell, depth=0):
+    """Find every 'git ... commit ...' in the command. Yields (repo_or_None, scan_worktree, scan_untracked).
+    repo is None when the folder can't be worked out (it depends on a variable)."""
+    here, known = cwd, True
+    added = False
+    for seg in SEGMENT.split(cmd):
+        t = cd_target(seg)
+        if t is not None:
+            r = resolve(t, here)
+            here, known = (r, True) if r else (here, False)
+            continue
+        w = words(seg, not powershell)
+        for i, tok in enumerate(w):
+            if tok.lower().replace("\\", "/").split("/")[-1].removesuffix(".exe") != "git":
+                continue
+            repo, ok, j = here, known, i + 1
+            while j < len(w) and w[j].startswith("-"):           # git's own options, before the sub-command
+                o = w[j]
+                if o == "-C" and j + 1 < len(w):                   # -C <folder>: run in that folder (capital C!)
+                    r = resolve(w[j + 1], repo)
+                    repo, ok = (r, ok) if r else (repo, False)
+                    j += 2
+                    continue
+                j += 2 if o.split("=")[0] in GIT_GLOBAL_VALUE_OPTS and "=" not in o else 1
+            sub = w[j].lower() if j < len(w) else ""
+            if sub == "add":
+                added = True
+            if sub != "commit":
+                continue
+            args, pathspec, k = w[j + 1:], False, 0
+            flags = set()
+            while k < len(args):
+                a = args[k]
+                if a == "--":
+                    pathspec = pathspec or k + 1 < len(args)
+                    break
+                if a in COMMIT_VALUE_OPTS:
+                    k += 2
+                    continue
+                if a.startswith("-"):
+                    flags.add(a)
+                elif a:
+                    pathspec = True
+                k += 1
+            all_ = any(f in ("-a", "--all") or re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", f) for f in flags)
+            only = pathspec or any(f in ("-o", "--only", "-i", "--include") for f in flags)
+            yield (repo if ok else None), (added or all_ or only), added
+        if depth < 2:                                             # commands nested in powershell -c "..." etc.
+            for tok in w:
+                if " " in tok.strip():
+                    yield from git_commits(tok, here, powershell, depth + 1)
+                    yield from git_commits(tok, here, not powershell, depth + 1)
+
+
+def git_out(repo, deadline, *args):
+    """Run git in repo and return its output, within the time left until deadline. Any failure = ScanIncomplete."""
+    left = deadline - time.monotonic()
+    if left <= 0.2:
+        raise ScanIncomplete("ran out of time asking git")
+    try:
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=left)
+    except subprocess.TimeoutExpired:
+        raise ScanIncomplete("git took too long")
+    except OSError as e:
+        raise ScanIncomplete(f"git could not be started ({e})")
+    if r.returncode != 0:
+        raise ScanIncomplete(f"git {args[0]} failed: {' '.join(r.stderr.split())[:200]}")
+    return r.stdout
+
+
+def scan_text(text, fname, found):
+    """Add "<file>: <kind of key>" to found for every well-known key format in text."""
+    for name, rx in SECRET_STRONG:
+        if rx.search(text):
+            found.add(f"{fname}: {name}")
+
+
+def commit_scan(cmd, cwd, powershell):
+    """Check F for a whole command: deny if a commit in it would save a secret, ask if the scan is incomplete."""
+    found, problems = set(), []
+    deadline = time.monotonic() + GIT_BUDGET
+    seen = set()
+    for repo, worktree, untracked in git_commits(cmd, cwd, powershell):
+        if (repo, worktree, untracked) in seen:
+            continue
+        seen.add((repo, worktree, untracked))
+        if repo is None:
+            problems.append("can't tell which repository the commit runs in")
+            continue
+        try:
+            diff = git_out(repo, deadline, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff")
+            if worktree:       # files staged by the same command, commit -a, or commit <files>/--only
+                diff += git_out(repo, deadline, "diff", "-U0", "--no-color", "--no-ext-diff")
+            if len(diff) > MAX_DIFF:
+                problems.append(f"changes too large to scan fully (over {MAX_DIFF:,} characters)")
+            fname = "?"
+            for ln in diff[:MAX_DIFF].splitlines():
+                if ln.startswith("+++ "):
+                    fname = ln[6:] if ln.startswith("+++ b/") else ln[4:]
+                    r = secret_check(canon(os.path.join(repo, fname)), unknown_cert=None)
+                    if r and r[0] == "deny":
+                        found.add(f"{fname} (secrets file)")
+                elif ln.startswith("+"):
+                    scan_text(ln, fname, found)
+            if untracked:      # new files that "git add" in the same command will pick up
+                files = git_out(repo, deadline, "ls-files", "--others", "--exclude-standard").splitlines()
+                if len(files) > MAX_UNTRACKED:
+                    problems.append(f"{len(files)} new files; only the first {MAX_UNTRACKED} were scanned")
+                for f in files[:MAX_UNTRACKED]:
+                    p = os.path.join(repo, f)
+                    r = secret_check(canon(p), unknown_cert=None)
+                    if r and r[0] == "deny":
+                        found.add(f"{f} (secrets file)")
+                    try:
+                        if os.path.getsize(p) > MAX_FILE:
+                            problems.append(f"{f} is too large to scan")
+                            continue
+                        with open(p, "rb") as fh:
+                            data = fh.read()
+                    except OSError as e:
+                        problems.append(f"{f} could not be read ({e.strerror})")
+                        continue
+                    if b"\0" in data[:8192]:
+                        continue  # binary file: no text secrets to match (key bundles are caught by name above)
+                    scan_text(data.decode("utf-8", errors="replace"), f, found)
+        except ScanIncomplete as e:
+            problems.append(str(e))
+    if found:
+        return "deny", "commit contains secrets: " + "; ".join(sorted(found)[:8])
+    if problems:
+        return "ask", "secret scan of this commit is incomplete: " + "; ".join(problems[:4])
+    return None
+
+
+# =====================================================================================================================
+#  Putting it together
+# =====================================================================================================================
+
+def check_shell(cmd, cwd, powershell, depth=0):
+    """All checks for a shell command (Bash or PowerShell). Returns a list of (decision, reason)."""
+    results = []
+    low = cmd.lower()
+    if depth == 0:
+        name = protected_text(cmd)
+        if name:
+            results.append(("deny", f"command mentions the private folder {name}"))
+        for rx, dec, why in DANGEROUS:
+            if re.search(rx, low):
+                results.append((dec, why))
+    here, known = cwd, True
+    for seg in SEGMENT.split(cmd):
+        t = cd_target(seg)
+        if t is not None:
+            r = resolve(t, here)
+            here, known = (r, True) if r else (here, False)
+        # A/B/C: look at every word that could be a path, resolved against the current folder at that point.
+        paths = [p for p in (resolve(c, here) for c in path_candidates(seg)) if p]
+        if t is None:
+            paths.append(here)  # a command run INSIDE a protected place counts as touching it
+        for p in paths:
+            name = protected_path(p)
+            if name:
+                results.append(("deny", f"command touches the private folder {name}"))
+            r = secret_check(p, unknown_cert="ask" if p != here else None)
+            if r:
+                results.append((r[0], "command touches a " + r[1]))
+        if not read_only(seg) and (any(is_config(p) for p in paths) or (CFG_TEXT and CFG_TEXT.search(seg.lower()))):
+            results.append(("ask", "command may change Claude settings, hook scripts or git hooks"))
+        # D: recursive deletes
+        tg = recursive_targets(seg, powershell)
+        if tg:
+            results += [r for r in (delete_check(x, here, known) for x in tg) if r]
+        # Nested shells: powershell -c "...", bash -c '...', cmd /c "..."
+        if depth < 2:
+            for w in words(seg, not powershell):
+                if " " in w.strip():
+                    results += check_shell(w, here, powershell, depth + 1)
+                    results += check_shell(w, here, not powershell, depth + 1)
+    return results
+
+
+def decide(d):
+    """The guard's answer for one hook input: ("deny" | "ask", reason), or None to let the call go ahead."""
+    tool, ti = d.get("tool_name", ""), d.get("tool_input") or {}
+    cwd = canon(d.get("cwd") or os.getcwd())
+    results = [("ask", CONFIG_ERROR + "; fix it, then calls are checked normally again")] if CONFIG_ERROR else []
+    if tool in ("Bash", "PowerShell"):
+        cmd = ti.get("command") or ""
+        results += check_shell(cmd, cwd, tool == "PowerShell")
+        if re.search(r"\bgit\b[\s\S]*\bcommit\b", cmd, re.I):
+            r = commit_scan(cmd, cwd, tool == "PowerShell")
+            if r:
+                results.append(r)
+    else:
+        # File tools: check every argument that names a file, folder or search location.
+        writes = tool in ("Edit", "Write", "MultiEdit", "NotebookEdit")
+        for key in ("file_path", "notebook_path", "path", "glob", "pattern"):
+            v = ti.get(key)
+            if not isinstance(v, str) or not v or (key == "pattern" and tool == "Grep"):  # Grep pattern = search text
+                continue
+            if protected_text(v):
+                results.append(("deny", f"private folder {protected_text(v)}"))
+            p = resolve(v, cwd)
+            if not p:
+                continue
+            name = protected_path(p)
+            if name:
+                results.append(("deny", f"private folder {name}"))
+            r = secret_check(p, unknown_cert="ask" if tool == "Read" else None)
+            if r:
+                results.append(r)
+            if writes and key in ("file_path", "notebook_path") and is_config(p):
+                results.append(("ask", f"edit to Claude settings, hook scripts or git hooks ({p})"))
+    # "deny" beats "ask"; within the same decision the first reason found is shown.
+    return next((r for r in results if r[0] == "deny"), results[0] if results else None)
+
+
+def deny_hint(reason):
+    """Plain advice appended to a DENY message (shown to Claude, not written to the log), so Claude knows WHY it was
+    blocked and does not retry the same command. Matched on the start of the reason text."""
+    if "private key file" in reason:
+        return ("This file contains a private key. Do not read it or print it; ask the user.")
+    if "credentials folder" in reason:
+        return ("Everything inside this folder (SSH, AWS, Azure, GPG, kube, gh logins) is off limits. Do not retry or "
+                "work around it; ask the user.")
+    if "secrets file" in reason:
+        return ("The guard matched a whole file NAME (shown in brackets, from secret_file_names in "
+                "guard.config.json, e.g. .env, id_rsa, *.pfx) in the command or path. It also matches "
+                "when the name is only mentioned as text (a search pattern, a comment, a test string). Retrying "
+                "unchanged will be blocked again. If the name is just text, leave it out or reword it (for a test, "
+                "use a different file name). If you really need the file, do not access it; ask the user.")
+    if "private folder" in reason:
+        return ("This folder is private and must not be read, listed or changed, and a command that merely mentions "
+                "its name is blocked too. Do not retry or work around it (other commands, helper scripts, "
+                "variables); ask the user.")
+    if "recursive delete" in reason:
+        return ("Recursive deletes are only allowed inside the project folder. Delete specific files, or ask the "
+                "user to delete this folder.")
+    if reason.startswith("download"):
+        return ("Download to a file first, read it, then run it separately. If the 'pipe' is only text inside a "
+                "quoted search pattern, change the pattern. Retrying unchanged will be blocked again.")
+    if reason.startswith(("git ", "changing core", "overriding core")):
+        return "Do not skip git's safety checks; run the normal command instead, or ask the user."
+    if reason.startswith("commit contains secrets"):
+        return "Remove the listed secrets from the staged changes, then commit again. Do not bypass the scan."
+    return "Do not retry the same command unchanged; change the approach or ask the user."
+
+
+def main():
+    """Read the hook input, decide, print the answer for Claude Code, then write the decision to the log."""
+    d, r = {}, None
+    try:
+        d = json.load(sys.stdin)
+        if not isinstance(d, dict):
+            raise ValueError("hook input is not a JSON object")
+        r = decide(d)
+    except Exception as e:  # a bug in this script must never silently allow: ask the human instead
+        r = ("ask", f"guard.py internal error ({type(e).__name__}: {e}); please judge this call yourself")
+    if r:
+        # The answer is printed first, so a slow log write can never delay it past the hook's timeout.
+        # The symbol makes guard prompts easy to tell apart from Claude Code's own permission prompts.
+        label = "⛔ GUARD DENIED" if r[0] == "deny" else "🔶 GUARD ASKS"
+        msg = f"{label} (guard.py): {r[1]}"
+        if r[0] == "deny":
+            msg += " | " + deny_hint(r[1])
+        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": r[0],
+                                          "permissionDecisionReason": msg}}, sys.stdout)
+        sys.stdout.flush()
+        try:
+            ti = d.get("tool_input") or {}
+            what = ti.get("command") or ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ti
+            hooklib.append_log([d.get("session_id", ""), r[0].upper(), d.get("tool_name", ""), d.get("cwd", ""),
+                                hooklib.redact(str(what))[:2000], d.get("tool_use_id", ""), "# " + r[1]])
+        except Exception:
+            pass  # the log is diagnostic only; a failed write must not change the decision
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
