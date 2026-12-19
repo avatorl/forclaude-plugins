@@ -296,18 +296,18 @@ export const register: Register = on => {
     return { text: `Side pane opened on ${TITLES[id]}.` }
   })
 
-  // The side-pane skill: Claude calls it when the person asks for the pane or a
-  // tab. Opening happens here, as the skill is read; Claude only reports it.
-  on('skill.prompt', async ($, e, next) => {
-    if (e.pluginName !== 'side-pane' || !/(^|:)side-pane$/.test(e.skill)) return next(e)
-    const asked = /Requested tab:([^\n]*)/.exec(e.text)?.[1] ?? ''
-    if (wantsClose(asked)) {
-      await closePanes($)
-      return { text: 'The side pane is now closed. Tell the user so in one short line.' }
+  // The side-pane skill: when Claude calls it, the pane is opened or closed here,
+  // on the Skill tool call itself. A hook on the skill's text would not run when
+  // Claude Code finds the skill already loaded and skips expanding it again.
+  // `args` is the tab asked for (audit, changes, agents) or `close`.
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    const call = e as unknown as { skill?: unknown; args?: unknown }
+    if (typeof call.skill === 'string' && /^(side-pane:)?side-pane$/.test(call.skill)) {
+      const asked = typeof call.args === 'string' ? call.args : ''
+      if (wantsClose(asked)) await closePanes($)
+      else await openPanes($, tabFor(asked))
     }
-    const id = tabFor(asked)
-    await openPanes($, id)
-    return { text: `The side pane is now open on its ${TITLES[id]} tab. Tell the user so in one short line.` }
+    return next(e)
   })
 
   // Agents tab: every subagent Claude launches, running then done or failed.

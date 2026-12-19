@@ -71,7 +71,7 @@ Each subagent launched through the Agent tool is listed with its type, descripti
 
 | File | What it does |
 |---|---|
-| `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill hook, the timer, and the data behind each tab |
+| `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill call, the timer, and the data behind each tab |
 | `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse) |
 | `hooks/files.tsx` | The Changes list (a client module) |
 | `skills/side-pane/SKILL.md` | Lets Claude open or close the pane when you ask |
