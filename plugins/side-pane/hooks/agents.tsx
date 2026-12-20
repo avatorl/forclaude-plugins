@@ -33,11 +33,18 @@ const Agents: ClientModule<Props, State> = (props, surface) => {
   // Only running agents the engine has an id for can be opened.
   // A "main" entry is always first: it takes the main view back from an agent.
   const agentRows = rows.filter(r => r.running && r.agentId)
-  const MAIN = '\u0000main'
+  const MAIN = '__main__'
   const pickable: { id: string; agentId?: string }[] = [{ id: MAIN }, ...agentRows]
   const at = pickable.findIndex(r => r.id === surface.state?.sel)
   // Until the person moves, the first running agent is selected (else main).
   const sel = at >= 0 ? at : agentRows.length > 0 ? 1 : 0
+  // The region fills the pane and scrolls by hand, as the Changes list does: each
+  // agent takes 3 rows (blank, status line, description); the main row and the
+  // footer take one each. The list window follows the selection.
+  const PER = 3
+  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 2) / PER)) : rows.length
+  const selRow = sel >= 1 ? rows.findIndex(r => r.id === pickable[sel]?.id) : 0
+  const top = Math.max(0, Math.min(selRow - visible + 1 > 0 ? selRow - visible + 1 : 0, Math.max(0, rows.length - visible)))
   const move = (n: number) => {
     const r = pickable[Math.max(0, Math.min(pickable.length - 1, n))]
     if (r) surface.setState({ sel: r.id })
@@ -57,13 +64,13 @@ const Agents: ClientModule<Props, State> = (props, surface) => {
   const hint = ' · ↑/↓ select · Enter open'
   return (
     <Box flexDirection="column" height="100%">
-      <Box flexDirection="column" flexGrow={1} overflowY="scroll">
+      <Box flexDirection="column" flexGrow={1}>
         <Box flexDirection="row">
           <Text bold>{pickable[sel]?.id === MAIN ? '> ' : '  '}</Text>
           <Text bold={pickable[sel]?.id === MAIN} color="#b1b9f9">◀ main conversation</Text>
         </Box>
-        {rows.length === 0 ? <Text color={DARK}>{'\n  No agents launched yet.'}</Text> : null}
-        {rows.map(a => {
+        {rows.length === 0 ? <Text color={DARK}>{'  No agents launched yet.'}</Text> : null}
+        {rows.slice(top, top + visible).map(a => {
           const picked = pickable[sel]?.id === a.id
           // One row: status and duration always fit; the type, then the model,
           // take what room is left and are shortened or dropped.
