@@ -364,10 +364,6 @@ export const register: Register = on => {
 
   // Draw the Agents tab (a plain list; the timer redraws it while one runs).
   on('ui.render', { component: 'Pane', requestId: AGENTS }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    // Usable columns: the pane body, less 4 so a full row never reaches the edge
-    // or the scrollbar and wraps.
-    const width = Math.max(16, (bodyCols(e) ?? 40) - 4)
     const stored = await read($, agents)
     // The engine knows each agent's real model and live status, which a
     // background agent's hand-off does not tell us. Fall back to what we stored.
@@ -382,42 +378,35 @@ export const register: Register = on => {
       const end = status === 'running' ? undefined : a.endKnown ? a.endedAt : undefined
       return { ...a, status, end, shownModel: info?.model ?? a.model }
     })
-    const running = list.filter(a => a.status === 'running').length
+    // Running agents first (each group keeps its order).
+    const sorted = [...list.filter(a => a.status === 'running'), ...list.filter(a => a.status !== 'running')]
+    const running = sorted.filter(a => a.status === 'running').length
+    const rows = sorted.map(a => ({
+      id: a.id,
+      agentId: a.agentId,
+      running: a.status === 'running',
+      status: a.status === 'running' ? '● running' : a.status === 'done' ? '✔ done' : `✘ ${a.status}`,
+      color: a.status === 'running' ? '#ffd43b' : a.status === 'done' ? 'green' : '#ff6b6b',
+      type: a.type,
+      model: a.shownModel ? a.shownModel.replace(/^claude-/, '') : '',
+      // No duration for a finished run whose end is not known.
+      dur: a.status === 'running' || a.end !== undefined ? ago((a.end ?? Date.now()) - a.startedAt) : '',
+      description: a.description,
+    }))
+    const els = $.ui.resolve(e)
+    const { Box, Text } = els
+    if (!('Client' in els)) return <Text dimColor>The agents list needs the terminal or desktop app.</Text>
+    const { Client } = els
     return (
       <Box flexDirection="column">
-        <Box flexDirection="column" overflowY="scroll">
-          {list.length === 0 ? <Text color="#5c5c5c">No agents launched yet.</Text> : null}
-          {list.map(a => {
-            // One row: status and duration always fit; the type, then the model,
-            // take what room is left and are shortened or dropped. No duration
-            // for a finished run whose end is not known.
-            const status = a.status === 'running' ? '● running' : a.status === 'done' ? '✔ done' : `✘ ${a.status}`
-            const dur = a.status === 'running' || a.end !== undefined ? ago((a.end ?? Date.now()) - a.startedAt) : ''
-            const model = a.shownModel ? a.shownModel.replace(/^claude-/, '') : ''
-            let room = width - status.length - (dur ? 2 + dur.length : 0)
-            const typeText = room >= 6 ? clipEnd(a.type, room - 2) : ''
-            if (typeText) room -= typeText.length + 2
-            const modelText = model && room >= 6 ? clipEnd(model, room - 2) : ''
-            return (
-              <Box key={a.id} flexDirection="column">
-                <Text> </Text>
-                <Box flexDirection="row">
-                  <Text
-                    bold
-                    color={a.status === 'running' ? '#ffd43b' : a.status === 'done' ? 'green' : '#ff6b6b'}
-                  >
-                    {status}
-                  </Text>
-                  {typeText ? <Text>{`  ${typeText}`}</Text> : null}
-                  {modelText ? <Text color="#b1b9f9">{`  ${modelText}`}</Text> : null}
-                  {dur ? <Text color="#8a8a8a">{`  ${dur}`}</Text> : null}
-                </Box>
-                <Text color="#5c5c5c" wrap="truncate-end">{`  ${clipEnd(a.description, width - 2)}`}</Text>
-              </Box>
-            )
-          })}
-        </Box>
-        <Text color="#5c5c5c">{list.length === 0 ? '' : `${list.length} agents · ${running} running`}</Text>
+        <Client
+          key="agents"
+          module="./agents.tsx"
+          props={{ rows, cols: bodyCols(e), summary: rows.length === 0 ? '' : `${rows.length} agents · ${running} running` }}
+          width="100%"
+          height={bodyRows(e)}
+          autoFocus
+        />
       </Box>
     )
   })
@@ -466,7 +455,18 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: unknown } | null
+    const data = e.data as { open?: unknown; view?: unknown } | null
+    // The Agents client posts { view: agentId } on Enter: show that running
+    // agent in the main view. Only an id the engine lists as running is acted on.
+    if (e.element === 'agents' && typeof data?.view === 'string') {
+      const id = data.view
+      const live: any[] = await $.agent.list().catch(() => [])
+      if (live.some(i => i.id === id && i.taskStatus === 'running')) {
+        const shown = await $.ui.view({ agentId: id })
+        if (shown.deny) $.ui.toast(shown.deny)
+      }
+      return {}
+    }
     if (e.element === 'files' && typeof data?.open === 'string') {
       const path = data.open
       const known = (await read($, files)).some(f => f.path === path)
