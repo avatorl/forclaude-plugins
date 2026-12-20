@@ -460,6 +460,12 @@ export const register: Register = on => {
     // agent in the main view. Only an id the engine lists as running is acted on.
     if (e.element === 'agents' && typeof data?.view === 'string') {
       const id = data.view
+      // An empty id means "main": go back to the main conversation.
+      if (id === '') {
+        const shown = await $.ui.view({})
+        if (shown.deny) $.ui.toast(shown.deny)
+        return {}
+      }
       const live: any[] = await $.agent.list().catch(() => [])
       if (live.some(i => i.id === id && i.taskStatus === 'running')) {
         const shown = await $.ui.view({ agentId: id })

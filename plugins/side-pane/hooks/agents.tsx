@@ -1,6 +1,7 @@
 // Agents tab: the client module that draws the list of subagents. Running agents
 // are always on top and can be selected with Up/Down; Enter asks the hooks module
-// (via post) to show the selected agent's transcript in the main view.
+// (via post) to show the selected agent's transcript in the main view. A "main"
+// row at the top goes back to the main conversation.
 import type { ClientModule } from 'claude-code'
 
 type Row = {
@@ -30,31 +31,38 @@ const Agents: ClientModule<Props, State> = (props, surface) => {
   const width = known.length > 0 ? Math.max(16, Math.min(...known) - 4) : 40
 
   // Only running agents the engine has an id for can be opened.
-  const pickable = rows.filter(r => r.running && r.agentId)
+  // A "main" entry is always first: it takes the main view back from an agent.
+  const agentRows = rows.filter(r => r.running && r.agentId)
+  const MAIN = '\u0000main'
+  const pickable: { id: string; agentId?: string }[] = [{ id: MAIN }, ...agentRows]
   const at = pickable.findIndex(r => r.id === surface.state?.sel)
-  const sel = pickable.length === 0 ? -1 : at >= 0 ? at : 0
+  // Until the person moves, the first running agent is selected (else main).
+  const sel = at >= 0 ? at : agentRows.length > 0 ? 1 : 0
   const move = (n: number) => {
     const r = pickable[Math.max(0, Math.min(pickable.length - 1, n))]
     if (r) surface.setState({ sel: r.id })
   }
 
   surface.onKey(k => {
-    if (pickable.length === 0) return
     if (k.key === 'up') move(sel - 1)
     else if (k.key === 'down') move(sel + 1)
     else if (k.key === 'home') move(0)
     else if (k.key === 'end') move(pickable.length - 1)
     else if (k.key === 'return') {
       const r = pickable[sel]
-      if (r?.agentId) surface.post({ view: r.agentId })
+      if (r) surface.post({ view: r.agentId ?? '' })
     }
   })
 
-  const hint = pickable.length > 0 ? ' · ↑/↓ select · Enter open' : ''
+  const hint = ' · ↑/↓ select · Enter open'
   return (
     <Box flexDirection="column" height="100%">
       <Box flexDirection="column" flexGrow={1} overflowY="scroll">
-        {rows.length === 0 ? <Text color={DARK}>No agents launched yet.</Text> : null}
+        <Box flexDirection="row">
+          <Text bold>{pickable[sel]?.id === MAIN ? '> ' : '  '}</Text>
+          <Text bold={pickable[sel]?.id === MAIN} color="#b1b9f9">◀ main conversation</Text>
+        </Box>
+        {rows.length === 0 ? <Text color={DARK}>{'\n  No agents launched yet.'}</Text> : null}
         {rows.map(a => {
           const picked = pickable[sel]?.id === a.id
           // One row: status and duration always fit; the type, then the model,
@@ -78,7 +86,7 @@ const Agents: ClientModule<Props, State> = (props, surface) => {
           )
         })}
       </Box>
-      <Text color={DARK}>{clipEnd(props.summary + hint, width)}</Text>
+      <Text color={DARK}>{clipEnd((props.summary || '0 agents') + hint, width)}</Text>
     </Box>
   )
 }
