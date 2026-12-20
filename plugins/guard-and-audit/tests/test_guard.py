@@ -241,6 +241,30 @@ guard.CONFIG_ERROR, saved_err = "guard.config.json can't be used (test)", guard.
 check("ask", "Read", file_path=r"D:\x\readme.md")
 guard.CONFIG_ERROR = saved_err
 
+# ---- Plugin-cache scripts (e.g. the image viewer) are not settings changes -----------------------------------------
+CACHE = HOME.replace("\\", "/") + "/.claude/plugins/cache/avatorl/image-viewer/1.6.1"
+SHOW = f'python "{CACHE}/show_image.py"'
+IMG = "D:/x/pic.png"
+for args in (f'"{IMG}" --source agent', "--open", "--close", "--clear", "--list", "--selected", "--view 3",
+             "--footer off", f'--remove "{IMG}"'):
+    sh(None, f"{SHOW} {args}")
+sh(None, f'python3 "{CACHE}/show_image.py" "{IMG}"')
+# lookalikes must still be guarded
+SETTINGS = HOME.replace("\\", "/") + "/.claude/settings.json"
+sh("ask", f"echo x > {SETTINGS}")
+sh("ask", f"echo x >> {HOME.replace(chr(92), '/')}/.claude/settings.local.json")
+sh("ask", f"{SHOW} --open > {SETTINGS}")
+sh("ask", f'{SHOW} "{IMG}" > ~/.claude/settings.json')
+sh("ask", f'{SHOW} --open && sed -i s/a/b/ {SETTINGS}')
+sh("ask", f'{SHOW} --open && rm "{CACHE}/show_image.py"')
+sh("ask", f'{SHOW} {SETTINGS}')                                   # settings file passed as an argument
+sh("ask", f'python "{CACHE}/../../../../settings.json"')
+sh("ask", f'python "{CACHE}/../../../../hooks/evil.py" --open')   # .. escapes the cache
+sh("ask", f'python "{HOME.replace(chr(92), "/")}/.claude/plugins/marketplaces/x/evil.py"')   # not the cache
+sh("ask", f'python -c "print(1)" "{CACHE}/show_image.py" > {SETTINGS}')
+sh("ask", f'python "{CACHE}/show_image.py" $(echo ~/.claude/settings.json)')
+sh("ask", f'python "{CACHE}/show_image.py.txt" > {SETTINGS}')
+
 os.rmdir(PLUGIN_ALIAS)          # removes the junction only, never what it points at
 os.rmdir(CLAUDE_ALIAS)
 shutil.rmtree(WORK, ignore_errors=True)

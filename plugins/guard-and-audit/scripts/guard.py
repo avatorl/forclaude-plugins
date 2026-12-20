@@ -374,6 +374,32 @@ def read_only(seg):
     return prog in READ_ONLY_CMDS
 
 
+PLUGIN_CACHE = canon(os.path.join(HOME, ".claude", "plugins", "cache"))   # where installed plugins' files live
+PYTHON_PROGS = {"python", "python3", "py", "pythonw"}
+
+
+def plugin_cache_script(seg, cwd):
+    """If this command part is just "python <script.py> <plain arguments>" and the script really sits inside the plugin
+    cache (~/.claude/plugins/cache), return the script's word as written, else None. Used so that running an installed
+    plugin's script (e.g. the image viewer) is not mistaken for a change to Claude's settings.
+    WARNING: this skips the "plugins folder" part of check C, so it is deliberately strict: no flags before the
+    script, a .py file, no redirection / variables / backticks / sub-commands / extra '&' anywhere in the part, and the
+    script's REAL location (.. segments, junctions and links resolved) must be inside the cache. Anything else, e.g.
+    "python x.py > settings.json", falls through to the normal checks. Other arguments are still checked by the caller."""
+    if re.search(r"[<>&`$%(){}\r\n]", seg):
+        return None
+    w = words(seg)
+    if len(w) < 2 or w[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe") not in PYTHON_PROGS:
+        return None
+    script = w[1]
+    if not script.lower().endswith(".py") or script.startswith("-"):
+        return None
+    real = resolve(script, cwd)
+    if not real or not inside(real, PLUGIN_CACHE) or real == PLUGIN_CACHE:
+        return None
+    return script
+
+
 # =====================================================================================================================
 #  CHECK D: deleting whole folders
 # =====================================================================================================================
@@ -684,7 +710,15 @@ def check_shell(cmd, cwd, powershell, depth=0):
             r = secret_check(p, unknown_cert="ask" if p != here else None)
             if r:
                 results.append((r[0], "command touches a " + r[1]))
-        if not read_only(seg) and (any(is_config(p) for p in paths) or (CFG_TEXT and CFG_TEXT.search(seg.lower()))):
+        # Running an installed plugin's script from the plugin cache is not a settings change (see plugin_cache_script):
+        # leave that one script path out of check C, but still check every other word of the command.
+        cs = plugin_cache_script(seg, here)
+        cfg_paths, cfg_seg = paths, seg.lower()
+        if cs:
+            cfg_seg = seg.replace(cs, " ", 1).lower()
+            skip = resolve(cs, here)
+            cfg_paths = [p for p in paths if p != skip]
+        if not read_only(seg) and (any(is_config(p) for p in cfg_paths) or (CFG_TEXT and CFG_TEXT.search(cfg_seg))):
             results.append(("ask", "command may change Claude settings, hook scripts or git hooks"))
         # D: recursive deletes
         tg = recursive_targets(seg, powershell)

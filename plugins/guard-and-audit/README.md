@@ -88,7 +88,7 @@ The plugin's `hooks/hooks.json` registers three hooks. Each runs `python -I -S` 
 |---|---|
 | A. Private folders | Blocks reading, listing or changing the folders in `private_folders`, including through relative paths, junctions and symlinks |
 | B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key |
-| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free |
+| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free. Exception: running a `.py` script that really lives in `~/.claude/plugins/cache` as `python script.py <plain arguments>` (e.g. the image viewer) is allowed; any redirection, `$`, backticks, `..` escape or settings path as an argument is still checked |
 | D. Folder deletion | Blocks deleting a whole folder outside the project; asks when the target can't be worked out |
 | E. Dangerous commands | Blocks skipping git's safety checks, piping a download into a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
 | F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
