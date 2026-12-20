@@ -40,10 +40,12 @@ const bgSeen = new Set<string>()
 // step: anything finer would only be wrong a moment later.
 const REFRESH_S = 5
 
-// A run time, rounded to the refresh step: `<5s`, `~45s`, `~2m 10s`.
+// A run time, rounded to the refresh step: `<5s`, `~45s`, `~2m 10s`, `~2h 30m`.
 const ago = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000 / REFRESH_S) * REFRESH_S)
   if (s === 0) return `<${REFRESH_S}s`
+  // From one hour up, show hours and minutes only; seconds no longer matter.
+  if (s >= 3600) return `~${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
   return '~' + (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`)
 }
 
