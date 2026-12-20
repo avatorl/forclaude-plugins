@@ -80,22 +80,23 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (p.type === 'down' && p.y >= 0 && p.y < visible * PER && i < rows.length) surface.setState({ sel: i, top })
   })
 
-  // Footer: the count and the keys, in two greys when it fits on one row.
-  const footer =
-    rows.length === 0 ? (
-      <Text color={DARK}>{clipEnd('No changed files yet.', width)}</Text>
-    ) : `${rows.length} changed · ↑/↓ select · Enter open`.length <= width ? (
-      <Text>
-        <Text color={LIGHT}>{`${rows.length} `}</Text>
-        <Text color={DARK}>changed</Text>
-        <Text color={LIGHT}> · ↑/↓ </Text>
-        <Text color={DARK}>select</Text>
-        <Text color={LIGHT}> · Enter </Text>
-        <Text color={DARK}>open</Text>
-      </Text>
-    ) : (
-      <Text color={DARK}>{clipEnd(`${rows.length} changed · ↑/↓ select · Enter open`, width)}</Text>
-    )
+  // Footer, two rows: the count with the tools it covers, then the key hints.
+  const TOOLS = '(by Write, Edit, NotebookEdit only)'
+  const countLine =
+    rows.length === 0 ? `No changed files yet ${TOOLS}` : `${rows.length} changed ${TOOLS}`
+  const footer = (
+    <Box flexDirection="column">
+      {rows.length > 0 ? (
+        <Text>
+          <Text color={LIGHT}>{`${rows.length} `}</Text>
+          <Text color={DARK}>{clipEnd(`changed ${TOOLS}`, Math.max(0, width - `${rows.length} `.length))}</Text>
+        </Text>
+      ) : (
+        <Text color={DARK}>{clipEnd(countLine, width)}</Text>
+      )}
+      <Text color={DARK}>{rows.length > 0 ? clipEnd('↑/↓ select · Enter open', width) : ' '}</Text>
+    </Box>
+  )
 
   return (
     <Box flexDirection="column" height="100%">
@@ -122,7 +123,6 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         })}
       </Box>
       {footer}
-      <Text color={DARK}>{clipEnd('Write, Edit, NotebookEdit only', width)}</Text>
     </Box>
   )
 }
