@@ -57,7 +57,7 @@ The footer's last line suggests `/guard-log-review`, a personal skill that expla
 
 ### Changes
 
-Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. The newest change is on top, and the list keeps the last 200 files.
+Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. Only files changed with Claude's Write, Edit and NotebookEdit tools are listed (not files changed from the shell); a footnote on the tab says so. The newest change is on top, and the list keeps the last 200 files.
 
 Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened, and only documents, data, images and code types that Windows doesn't run (`.md`, `.txt`, `.json`, `.csv`, `.ts`, `.png`, `.pdf`, `.docx` and similar). Anything else, such as a program, a script (`.bat`, `.ps1`, `.js`, `.py`), a shortcut, a web page or a file with no extension, is shown selected in Explorer instead, so a file Claude wrote never runs from a key press.
 

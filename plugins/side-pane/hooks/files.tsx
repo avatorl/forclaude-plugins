@@ -15,7 +15,7 @@ type State = { sel: number; top?: number }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
-// footer takes the last row.
+// footer takes the last two rows.
 const PER = 3
 
 // File name colors: markdown is light blue, bright blue when selected; any
@@ -46,7 +46,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
   const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, rows.length - 1))
-  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 1) / PER)) : rows.length
+  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 2) / PER)) : rows.length
   const maxTop = Math.max(0, rows.length - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
   if (sel < top) top = sel
@@ -122,6 +122,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         })}
       </Box>
       {footer}
+      <Text color={DARK}>{clipEnd('Write, Edit, NotebookEdit only', width)}</Text>
     </Box>
   )
 }
