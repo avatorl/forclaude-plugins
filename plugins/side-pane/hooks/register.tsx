@@ -393,20 +393,66 @@ export const register: Register = on => {
       dur: a.status === 'running' || a.end !== undefined ? ago((a.end ?? Date.now()) - a.startedAt) : '',
       description: a.description,
     }))
-    const els = $.ui.resolve(e)
-    const { Box, Text } = els
-    if (!('Client' in els)) return <Text dimColor>The agents list needs the terminal or desktop app.</Text>
-    const { Client } = els
+    const { Box, Text, Button } = $.ui.resolve(e)
+    // Usable columns: the pane body, less 4 so a full row never reaches the edge
+    // or the scrollbar and wraps.
+    const width = Math.max(16, (bodyCols(e) ?? 40) - 4)
+    // Showing another agent (or going back to main) is only allowed as the answer
+    // to the person's own press, so each row is a Button, not a client message.
+    const show = (agentId?: string) => async () => {
+      const shown = await $.ui.view(agentId ? { agentId } : {})
+      if (shown.deny) $.ui.toast(shown.deny)
+    }
+    let hot = 0
     return (
       <Box flexDirection="column">
-        <Client
-          key="agents"
-          module="./agents.tsx"
-          props={{ rows, cols: bodyCols(e), summary: rows.length === 0 ? '' : `${rows.length} agents · ${running} running` }}
-          width="100%"
-          height={bodyRows(e)}
-          autoFocus
-        />
+        <Button key="main" plain hotkey="m" onPress={show()}>
+          <Text color="#b1b9f9">{'◀ main conversation  (m)'}</Text>
+        </Button>
+        <Box flexDirection="column" overflowY="scroll">
+          {sorted.length === 0 ? <Text color="#5c5c5c">No agents launched yet.</Text> : null}
+          {sorted.map(a => {
+            // One row: status and duration always fit; the type, then the model,
+            // take what room is left and are shortened or dropped. No duration
+            // for a finished run whose end is not known.
+            const isRunning = a.status === 'running'
+            const status = isRunning ? '● running' : a.status === 'done' ? '✔ done' : `✘ ${a.status}`
+            const dur = isRunning || a.end !== undefined ? ago((a.end ?? Date.now()) - a.startedAt) : ''
+            const model = a.shownModel ? a.shownModel.replace(/^claude-/, '') : ''
+            // Running agents the engine knows get a digit key (1-9) that opens them.
+            const openable = isRunning && a.agentId !== undefined && hot < 9
+            const digit = openable ? String(++hot) : ''
+            let room = width - status.length - (dur ? 2 + dur.length : 0) - (digit ? 4 : 0)
+            const typeText = room >= 6 ? clipEnd(a.type, room - 2) : ''
+            if (typeText) room -= typeText.length + 2
+            const modelText = model && room >= 6 ? clipEnd(model, room - 2) : ''
+            const body = (
+              <Box flexDirection="column">
+                <Text> </Text>
+                <Box flexDirection="row">
+                  <Text bold color={isRunning ? '#ffd43b' : a.status === 'done' ? 'green' : '#ff6b6b'}>
+                    {status}
+                  </Text>
+                  {typeText ? <Text>{`  ${typeText}`}</Text> : null}
+                  {modelText ? <Text color="#b1b9f9">{`  ${modelText}`}</Text> : null}
+                  {dur ? <Text color="#8a8a8a">{`  ${dur}`}</Text> : null}
+                  {digit ? <Text color="#8a8a8a">{`  (${digit})`}</Text> : null}
+                </Box>
+                <Text color="#5c5c5c" wrap="truncate-end">{`  ${clipEnd(a.description, width - 2)}`}</Text>
+              </Box>
+            )
+            return openable ? (
+              <Button key={a.id} plain hotkey={digit} onPress={show(a.agentId)}>
+                {body}
+              </Button>
+            ) : (
+              <Box key={a.id}>{body}</Box>
+            )
+          })}
+        </Box>
+        <Text color="#5c5c5c">
+          {sorted.length === 0 ? '' : `${sorted.length} agents · ${running} running · click, Tab+Enter or digit to open`}
+        </Text>
       </Box>
     )
   })
@@ -455,24 +501,7 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: unknown; view?: unknown } | null
-    // The Agents client posts { view: agentId } on Enter: show that running
-    // agent in the main view. Only an id the engine lists as running is acted on.
-    if (e.element === 'agents' && typeof data?.view === 'string') {
-      const id = data.view
-      // An empty id means "main": go back to the main conversation.
-      if (id === '') {
-        const shown = await $.ui.view({})
-        if (shown.deny) $.ui.toast(shown.deny)
-        return {}
-      }
-      const live: any[] = await $.agent.list().catch(() => [])
-      if (live.some(i => i.id === id && i.taskStatus === 'running')) {
-        const shown = await $.ui.view({ agentId: id })
-        if (shown.deny) $.ui.toast(shown.deny)
-      }
-      return {}
-    }
+    const data = e.data as { open?: unknown } | null
     if (e.element === 'files' && typeof data?.open === 'string') {
       const path = data.open
       const known = (await read($, files)).some(f => f.path === path)
