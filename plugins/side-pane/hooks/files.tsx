@@ -81,9 +81,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   })
 
   // Footer, two rows: the count with the tools it covers, then the key hints.
-  const TOOLS = '(by Write, Edit, NotebookEdit only)'
+  const TOOLS = '(Write, Edit, NotebookEdit)'
   const countLine =
-    rows.length === 0 ? `No changed files yet ${TOOLS}` : `${rows.length} changed ${TOOLS}`
+    rows.length === 0 ? 'No changed files yet' : `${rows.length} changed ${TOOLS}`
   const footer = (
     <Box flexDirection="column">
       {rows.length > 0 ? (
@@ -94,7 +94,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ) : (
         <Text color={DARK}>{clipEnd(countLine, width)}</Text>
       )}
-      <Text color={DARK}>{rows.length > 0 ? clipEnd('↑/↓ select · Enter open', width) : ' '}</Text>
+      <Text color={DARK}>{clipEnd(rows.length > 0 ? '↑/↓ select · Enter open' : TOOLS, width)}</Text>
     </Box>
   )
 
