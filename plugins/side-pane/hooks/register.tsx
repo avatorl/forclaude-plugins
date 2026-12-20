@@ -222,10 +222,10 @@ const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
 }
 
 export const register: Register = on => {
-  // At session start: register /side-pane, open the pane, and start the timer.
+  // At session start: register /side-pane and start the timer. The pane is NOT
+  // opened here; it opens only when the user runs /side-pane or asks Claude to.
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|changes|agents|close]' })
-    void openPanes($)
 
     // One timer, every 5 s, that works only for the tab being shown:
     // - Audit (every other tick, so every 10 s): the log is written by other

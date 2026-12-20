@@ -2,7 +2,7 @@
 
 **A live side pane for Claude Code, so the things that matter never scroll away in a long session.**
 
-It opens at the start of every session and updates as Claude works. It has three tabs:
+It does not open by itself: type `/side-pane` (or ask Claude to open it) when you want it. Once open, it updates as Claude works. It has three tabs:
 
 - **Audit** (shown first): the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 - **Changes**: every file Claude has written or edited, with the lines added and removed.
