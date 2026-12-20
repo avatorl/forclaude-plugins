@@ -406,9 +406,12 @@ export const register: Register = on => {
     let hot = 0
     return (
       <Box flexDirection="column">
-        <Button key="main" plain hotkey="m" onPress={show()}>
-          <Text color="#b1b9f9">{'◀ main conversation  (m)'}</Text>
-        </Button>
+        {/* Only shown while an agent is running: nothing to go back from otherwise. */}
+        {running > 0 ? (
+          <Button key="main" plain hotkey="m" onPress={show()}>
+            <Text color="#b1b9f9">{'◀ main conversation  (m)'}</Text>
+          </Button>
+        ) : null}
         <Box flexDirection="column" overflowY="scroll">
           {sorted.length === 0 ? <Text color="#5c5c5c">No agents launched yet.</Text> : null}
           {sorted.map(a => {

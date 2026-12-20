@@ -65,7 +65,7 @@ Only changes made through Claude's Write, Edit and NotebookEdit tools are tracke
 
 ### Agents
 
-Each subagent launched through the Agent tool is listed with its type, description, model and run time: `● running`, `✔ done`, `✘ failed` or `✘ denied`. A `◀ main conversation` row at the top (key `m`) takes the main view back from an agent. Running agents come next, and each opens in the main view when you click it, press its digit key (1-9) or focus it (Tab) and press Enter. The list keeps the last 50. While an agent is running and the tab is showing, it redraws every 5 seconds, and stops once none is running. A finished agent shows its run time only when the end is known: a foreground agent always, a background agent when the tab was showing as it stopped (accurate to about 5 seconds).
+Each subagent launched through the Agent tool is listed with its type, description, model and run time: `● running`, `✔ done`, `✘ failed` or `✘ denied`. While an agent is running, a `◀ main conversation` row at the top (key `m`) takes the main view back from an agent. Running agents come next, and each opens in the main view when you click it, press its digit key (1-9) or focus it (Tab) and press Enter. The list keeps the last 50. While an agent is running and the tab is showing, it redraws every 5 seconds, and stops once none is running. A finished agent shows its run time only when the end is known: a foreground agent always, a background agent when the tab was showing as it stopped (accurate to about 5 seconds).
 
 ### How it is built
 
