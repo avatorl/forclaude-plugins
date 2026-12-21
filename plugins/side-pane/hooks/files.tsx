@@ -246,7 +246,6 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   surface.onKey(k => {
     // Viewer keys: scroll, or close with v, q (Esc is taken by Claude Code), Enter, Backspace or ←.
     if (viewing) {
-      surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop, dbg: 'key=' + JSON.stringify(k).slice(0, 50) } as any)
       // Key names differ between terminals (pageup, PageUp, pgdn, next...), so the
       // name is lower-cased and stripped of anything but letters before comparing.
       const kn = k.key === ' ' ? 'space' : String(k.key).toLowerCase().replace(/[^a-z]/g, '')
@@ -328,9 +327,10 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // "wheel" or "scroll" in it, and a direction from the type, a delta or a button.
     if (viewing) {
       const q = p as any
-      // TEMPORARY: show the last pointer event in the footer to learn what the wheel sends.
-      if (q.type !== 'down') surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop, dbg: JSON.stringify(q).slice(0, 60) } as any)
       const tag = `${q.type ?? ''} ${q.button ?? ''} ${q.direction ?? ''}`.toLowerCase()
+      // The pane does not pass wheel events (only moves and clicks), so a click also
+      // scrolls: in the upper half of the text one page up, in the lower half one page down.
+      if (q.type === 'down') return vscroll(vtop + (p.y - HEADER < vrows / 2 ? -vrows : vrows))
       if (!/wheel|scroll/.test(tag)) return
       const delta = Number(q.deltaY ?? q.dy ?? q.delta ?? 0)
       const up = /up/.test(tag) || delta < 0
@@ -361,8 +361,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint1 = ''
   let hint2 = ''
   if (mode === 'session') {
-    hint1 = viewing ? '↑/↓ PgUp/PgDn scroll' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
-    hint2 = viewing ? 'v or q back to the list' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
+    hint1 = viewing ? '↑/↓ or j/k line · Space/b page' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
+    hint2 = viewing ? 'click top/bottom = page · v back' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
@@ -382,7 +382,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       {showSummary ? (
         <Text color={DARK}>{clipEnd('Summary of uncommitted changes (haiku)', width)}</Text>
       ) : viewing ? (
-        <Text color={DARK}>{clipStart(`${props.view!.name} · ${(surface.state as any)?.dbg ?? ''} line ${Math.min(vtop + 1, Math.max(1, vlines.length))}-${Math.min(vtop + vrows, vlines.length)} of ${vlines.length}`, width)}</Text>
+        <Text color={DARK}>{clipStart(`${props.view!.name} · line ${Math.min(vtop + 1, Math.max(1, vlines.length))}-${Math.min(vtop + vrows, vlines.length)} of ${vlines.length}`, width)}</Text>
       ) : explorer ? (
         <Text color={DARK}>{clipStart(`${entries.filter(en => !en.special && en.name !== '..').length} items · ${props.explorerDir ?? ''}`, width)}</Text>
       ) : rows.length > 0 ? (
