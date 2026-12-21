@@ -249,10 +249,10 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       // Key names differ between terminals (pageup, PageUp, pgdn, next...), so the
       // name is lower-cased and stripped of anything but letters before comparing.
       const kn = k.key === ' ' ? 'space' : String(k.key).toLowerCase().replace(/[^a-z]/g, '')
-      if (kn === 'up' || kn === 'k') return vscroll(vtop - 1)
-      if (kn === 'down' || kn === 'j') return vscroll(vtop + 1)
-      if (['pageup', 'pgup', 'prior', 'b'].includes(kn)) return vscroll(vtop - vrows)
-      if (['pagedown', 'pgdn', 'pgdown', 'next', 'space', 'f'].includes(kn)) return vscroll(vtop + vrows)
+      if (kn === 'up') return vscroll(vtop - 1)
+      if (kn === 'down') return vscroll(vtop + 1)
+      if (['pageup', 'pgup', 'prior'].includes(kn)) return vscroll(vtop - vrows)
+      if (['pagedown', 'pgdn', 'pgdown', 'next', 'space'].includes(kn)) return vscroll(vtop + vrows)
       if (kn === 'home') return vscroll(0)
       if (kn === 'end') return vscroll(vmax)
       if (['escape', 'esc', 'v', 'q', 'return', 'backspace', 'left'].includes(k.key)) {
@@ -361,7 +361,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint1 = ''
   let hint2 = ''
   if (mode === 'session') {
-    hint1 = viewing ? '↑/↓ or j/k line · Space/b page' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
+    hint1 = viewing ? '↑/↓ line · Space or click = page' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
     hint2 = viewing ? 'click top/bottom = page · v back' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
