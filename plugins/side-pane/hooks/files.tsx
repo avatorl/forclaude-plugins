@@ -16,8 +16,8 @@ type Row = {
 // `gitNote` says why it is empty when git could not answer.
 // One item of the Explorer view: a file or folder at the top of the session's folder.
 type Entry = { name: string; isDir: boolean; special?: 'tc' }
-type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
-type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string; lastClick?: { i: number; t: number } }
+type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; view?: { name: string; text: string } | null; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
+type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string; vtop?: number; lastClick?: { i: number; t: number } }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
@@ -48,6 +48,124 @@ const clipStart = (s: string, max: number) =>
   max <= 0 ? '' : s.length <= max ? s : max === 1 ? '…' : '…' + s.slice(s.length - (max - 1))
 const statsOf = (r: Row) =>
   (r.added > 0 ? `  +${r.added}` : '') + (r.removed > 0 ? ` -${r.removed}` : '')
+
+// ---- Markdown viewer (Explorer: `v` on a .md file) ----
+// A small, forgiving Markdown renderer for the pane: headings, bullet and numbered
+// lists, quotes, code blocks, rules, tables and inline bold, italic, code and links.
+// It turns the text into screen lines (already wrapped to the pane's width) so the
+// viewer can scroll by whole lines. It is not a full Markdown engine.
+type Span = { t: string; bold?: boolean; italic?: boolean; color?: string; underline?: boolean }
+type VLine = Span[]
+
+// Splits one line of text into styled pieces: **bold**, *italic*, `code`, [link](url).
+const inlineSpans = (text: string, base: Omit<Span, 't'> = {}): Span[] => {
+  const out: Span[] = []
+  const re = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\s][^*]*\*|\[[^\]]+\]\([^)]*\))/g
+  let last = 0
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index > last) out.push({ ...base, t: text.slice(last, m.index) })
+    const tok = m[0]
+    if (tok.startsWith('**') || tok.startsWith('__')) out.push({ ...base, t: tok.slice(2, -2), bold: true })
+    else if (tok.startsWith('`')) out.push({ ...base, t: tok.slice(1, -1), color: '#e6b673' })
+    else if (tok.startsWith('[')) out.push({ ...base, t: tok.slice(1, tok.indexOf(']')), color: '#6cb6ff', underline: true })
+    else out.push({ ...base, t: tok.slice(1, -1), italic: true })
+    last = m.index + tok.length
+  }
+  if (last < text.length) out.push({ ...base, t: text.slice(last) })
+  return out
+}
+
+// Wraps styled text to `avail` columns, word by word. The first line starts with
+// `first`, the following lines with `rest` (so list items hang under their text).
+const wrapSpans = (spans: Span[], first: Span, rest: Span, avail: number): VLine[] => {
+  const lines: VLine[] = []
+  let cur: VLine = [first]
+  let len = first.t.length
+  const width = Math.max(4, avail)
+  const flush = () => {
+    lines.push(cur)
+    cur = [rest]
+    len = rest.t.length
+  }
+  for (const sp of spans) {
+    // Keep the spaces as part of the words, so the styles join up cleanly.
+    for (const piece of sp.t.split(/(?<=\s)/)) {
+      if (piece === '') continue
+      const word = piece.replace(/\s+$/, '')
+      if (len + piece.length > width && len > (cur[0] === first ? first : rest).t.length) flush()
+      let w = piece
+      // A single word wider than the pane is cut into pieces.
+      while (len + w.replace(/\s+$/, '').length > width) {
+        const room = Math.max(1, width - len)
+        cur.push({ ...sp, t: w.slice(0, room) })
+        w = w.slice(room)
+        flush()
+      }
+      if (w) {
+        cur.push({ ...sp, t: w })
+        len += w.length
+      }
+      void word
+    }
+  }
+  if (cur.length > 1 || lines.length === 0) lines.push(cur)
+  return lines
+}
+
+const renderMarkdown = (text: string, width: number): VLine[] => {
+  const out: VLine[] = []
+  const src = text.replace(/\r\n?/g, '\n').split('\n')
+  const blank = () => { if (out.length > 0 && out[out.length - 1].length > 0) out.push([]) }
+  let fence = false
+  for (let i = 0; i < src.length; i++) {
+    const line = src[i]
+    // Code block: lines are shown as they are, cut at the pane's edge.
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence
+      if (fence) blank()
+      continue
+    }
+    if (fence) {
+      out.push([{ t: clipEnd('  ' + line.replace(/\t/g, '  '), width), color: '#9cb3a0' }])
+      continue
+    }
+    if (line.trim() === '') { blank(); continue }
+    let m: RegExpMatchArray | null
+    if ((m = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/))) {
+      blank()
+      const level = m[1].length
+      const color = level === 1 ? '#ff9e64' : level === 2 ? '#e0af68' : '#7aa2f7'
+      const spans = inlineSpans(m[2], { bold: true, color })
+      out.push(...wrapSpans(spans, { t: '' }, { t: '' }, width))
+      if (level <= 2) out.push([{ t: '─'.repeat(Math.min(width, Math.max(3, m[2].length))), color: '#5c5c5c' }])
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      blank()
+      out.push([{ t: '─'.repeat(width), color: '#5c5c5c' }])
+    } else if ((m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) {
+      const indent = ' '.repeat(Math.min(8, m[1].replace(/\t/g, '  ').length))
+      const mark = /\d/.test(m[2]) ? m[2] + ' ' : '• '
+      const task = m[3].match(/^\[( |x|X)\]\s+(.*)$/)
+      const body = task ? task[2] : m[3]
+      const lead = indent + (task ? (task[1] === ' ' ? '☐ ' : '☑ ') : mark)
+      out.push(...wrapSpans(inlineSpans(body), { t: lead, color: '#7aa2f7' }, { t: ' '.repeat(lead.length) }, width))
+    } else if ((m = line.match(/^\s*>\s?(.*)$/))) {
+      out.push(...wrapSpans(inlineSpans(m[1], { italic: true, color: '#9aa5b1' }), { t: '▎ ', color: '#5c5c5c' }, { t: '▎ ', color: '#5c5c5c' }, width))
+    } else if (/^\s*\|.*\|\s*$/.test(line)) {
+      // Table row: cells joined by a bar; the --- separator row becomes a rule.
+      const cells = line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())
+      if (cells.every(c => /^:?-{2,}:?$/.test(c))) out.push([{ t: '─'.repeat(Math.min(width, 30)), color: '#5c5c5c' }])
+      else {
+        const head = /^\s*\|.*\|\s*$/.test(src[i + 1] ?? '') && (src[i + 1] ?? '').replace(/[|\s:-]/g, '') === ''
+        out.push(...wrapSpans(inlineSpans(cells.join(' │ '), head ? { bold: true } : {}), { t: '' }, { t: '  ' }, width))
+      }
+    } else {
+      // A normal paragraph line.
+      out.push(...wrapSpans(inlineSpans(line.trim()), { t: '' }, { t: '' }, width))
+    }
+  }
+  while (out.length > 0 && out[out.length - 1].length === 0) out.pop()
+  return out
+}
 
 // Surface module: draws the changed-files list. Up/Down move, Enter asks the
 // hooks module (via post) to open the selected file, or show it in Explorer.
@@ -88,6 +206,15 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       : saved < 0
         ? explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0
         : Math.min(saved, Math.max(0, n - 1))
+  // Markdown viewer: when the hooks module sends a document, it replaces the list.
+  const viewing = explorer && !!props.view
+  const vlines = viewing ? renderMarkdown(props.view!.text, width) : []
+  const vrows = surface.rows > 0 ? Math.max(1, surface.rows - 4 - HEADER) : Math.max(1, vlines.length)
+  const vmax = Math.max(0, vlines.length - vrows)
+  const vtop = Math.min(surface.state?.vtop ?? 0, vmax)
+  // Scrolls the viewer; the list's own place (selection, top) is kept for when it closes.
+  const vscroll = (to: number) =>
+    surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: Math.max(0, Math.min(vmax, to)) })
   const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / per)) : n
   const maxTop = Math.max(0, n - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
@@ -117,6 +244,29 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   }
 
   surface.onKey(k => {
+    // Viewer keys: scroll, or close with Esc, v, q, Enter, Backspace or ←.
+    if (viewing) {
+      if (k.key === 'up') return vscroll(vtop - 1)
+      if (k.key === 'down') return vscroll(vtop + 1)
+      if (k.key === 'pageup') return vscroll(vtop - vrows)
+      if (k.key === 'pagedown' || k.key === 'space') return vscroll(vtop + vrows)
+      if (k.key === 'home') return vscroll(0)
+      if (k.key === 'end') return vscroll(vmax)
+      if (['escape', 'esc', 'v', 'q', 'return', 'backspace', 'left'].includes(k.key)) {
+        surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
+        return surface.post({ viewClose: true })
+      }
+      return
+    }
+    // Explorer: `v` shows a Markdown file's content, formatted, in place of the list.
+    if (explorer && k.key === 'v') {
+      const entry = entries[sel]
+      if (entry && !entry.isDir && !entry.special && /\.md$/i.test(entry.name)) {
+        surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
+        return surface.post({ view: entry.name })
+      }
+      return
+    }
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
       if (showSummary) return put({ sel, top, summary: false })
@@ -169,7 +319,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // The list starts at row 0; each file is 3 rows: blank, path, name. The
   // footer is the last row.
   surface.onPointer(p => {
-    if (p.type !== 'down') return
+    if (p.type !== 'down' || viewing) return
     // The header row holds the two view names: left half Explorer, right half Changes.
     if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? -1 : 0, top: 0, sub: p.x < 12 ? 'explorer' : 'changes' })
     const y = p.y - HEADER
@@ -192,8 +342,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint1 = ''
   let hint2 = ''
   if (mode === 'session') {
-    hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
-    hint2 = explorer ? '←/→ view · o Total Commander' : '←/→ Explorer / Changes'
+    hint1 = viewing ? '↑/↓ PgUp/PgDn scroll' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
+    hint2 = viewing ? 'Esc or v back to the list' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
@@ -212,6 +362,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       <Text> </Text>
       {showSummary ? (
         <Text color={DARK}>{clipEnd('Summary of uncommitted changes (haiku)', width)}</Text>
+      ) : viewing ? (
+        <Text color={DARK}>{clipStart(`${props.view!.name} · line ${Math.min(vtop + 1, Math.max(1, vlines.length))}-${Math.min(vtop + vrows, vlines.length)} of ${vlines.length}`, width)}</Text>
       ) : explorer ? (
         <Text color={DARK}>{clipStart(`${entries.filter(en => !en.special && en.name !== '..').length} items · ${props.explorerDir ?? ''}`, width)}</Text>
       ) : rows.length > 0 ? (
@@ -248,7 +400,16 @@ const Files: ClientModule<Props, State> = (props, surface) => {
             <Text wrap="wrap">{props.summaryBusy ? 'Summarising the changes…' : props.summary || 'No summary yet. Press r to try again.'}</Text>
           </Box>
         ) : null}
-        {explorer
+        {viewing
+          ? vlines.slice(vtop, vtop + vrows).map((ln, k) => (
+              <Box key={k} flexDirection="row">
+                {ln.length === 0 ? <Text> </Text> : ln.map((sp, j) => (
+                  <Text key={j} bold={sp.bold} italic={sp.italic} underline={sp.underline} color={sp.color}>{sp.t}</Text>
+                ))}
+              </Box>
+            ))
+          : null}
+        {viewing ? null : explorer
           ? entries.length === 0
             ? <Text color={DARK}>This folder is empty.</Text>
             : entries.slice(top, top + visible).map((en, k) => {

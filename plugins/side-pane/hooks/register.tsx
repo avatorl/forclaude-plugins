@@ -48,6 +48,10 @@ const COMMIT_PROMPT =
 // is the session's folder; the person can go down into subfolders and back up, but
 // never above the session's folder.
 let explorerPath = ''
+// The Markdown file the Explorer is showing in place of its list (set by `v`), or null.
+let viewDoc: { name: string; text: string } | null = null
+// Largest file `v` will read; a bigger one is cut here.
+const VIEW_MAX = 200_000
 const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
 const joinDir = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, '')}${/^[A-Za-z]:/.test(dir) ? '\\' : '/'}${name}`
 const parentDir = (dir: string) => dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')
@@ -699,7 +703,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // Both the Changes and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { view?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -779,6 +783,27 @@ export const register: Register = on => {
         const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
         await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
       }
+      return {}
+    }
+    // `v` on a .md file in the Explorer: read it so the client can show it formatted.
+    // Only a .md file that is really in the folder being shown is read (the name is
+    // matched against a fresh listing), and at most VIEW_MAX characters of it.
+    if (fromList && data?.viewClose === true) {
+      viewDoc = null
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    if (fromList && typeof data?.view === 'string') {
+      const wanted = data.view
+      const root = await $.session.cwd().catch(() => '')
+      const here = explorerPath || root
+      const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind !== 'dir' && clean(en.name) === wanted) : undefined
+      if (found && /\.md$/i.test(wanted)) {
+        const text: string | undefined = await $.fs.read(joinDir(here, found.name)).catch(() => undefined)
+        if (typeof text === 'string') viewDoc = { name: wanted, text: text.length > VIEW_MAX ? text.slice(0, VIEW_MAX) + '\n\n…(file cut here)' : text }
+        else $.ui.toast('That file could not be read.')
+      }
+      $.ui.invalidate('ui.render')
       return {}
     }
     // Explorer view: go into a folder, or up one level. The name is matched against
@@ -882,7 +907,7 @@ export const register: Register = on => {
     const explorerDir = explorerPath
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), explorerUp: canGoUp, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), explorerUp: canGoUp, view: viewDoc, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })
