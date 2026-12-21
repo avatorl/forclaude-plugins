@@ -34,11 +34,14 @@ let runCounter = 0
 const COMMIT_DESC = 'Commit changes (side-pane)'
 const COMMIT_PROMPT =
   'Commit the current uncommitted changes in this git repository. ' +
-  'Run git status and git diff to see them. Stage files by name (never git add -A), ' +
+  'You are already in the repository folder: never use cd. ' +
+  'Run each git command on its own, as a single plain command with no && or ; and no command substitution, ' +
+  'and use only git status, git diff, git add and git commit (no rev-parse, log or other commands). ' +
+  'First run git status, then git diff to see the changes. Stage files by name with git add <file> (never git add -A), ' +
   'and leave out anything that looks like a secret or credential (environment-variable files, private keys, tokens, passwords), saying so. ' +
-  'Write a short commit message in the imperative mood that says what changed, and end it with the line ' +
-  '"Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>". Commit. Do not push. ' +
-  'Reply with the commit hash and message, or the reason you did not commit.'
+  'Then commit with one command of the form git commit -m "<short imperative message saying what changed>" ' +
+  '-m "Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>". Do not push. ' +
+  'Reply with the commit message, or the reason you did not commit.'
 // True while that agent runs, so a second press of `c` does not start another.
 let commitRunning = false
 
