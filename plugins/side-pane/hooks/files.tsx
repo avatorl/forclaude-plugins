@@ -246,12 +246,16 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   surface.onKey(k => {
     // Viewer keys: scroll, or close with v, q (Esc is taken by Claude Code), Enter, Backspace or ←.
     if (viewing) {
-      if (k.key === 'up') return vscroll(vtop - 1)
-      if (k.key === 'down') return vscroll(vtop + 1)
-      if (k.key === 'pageup') return vscroll(vtop - vrows)
-      if (k.key === 'pagedown' || k.key === 'space') return vscroll(vtop + vrows)
-      if (k.key === 'home') return vscroll(0)
-      if (k.key === 'end') return vscroll(vmax)
+      surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop, dbg: 'key=' + JSON.stringify(k).slice(0, 50) } as any)
+      // Key names differ between terminals (pageup, PageUp, pgdn, next...), so the
+      // name is lower-cased and stripped of anything but letters before comparing.
+      const kn = k.key === ' ' ? 'space' : String(k.key).toLowerCase().replace(/[^a-z]/g, '')
+      if (kn === 'up' || kn === 'k') return vscroll(vtop - 1)
+      if (kn === 'down' || kn === 'j') return vscroll(vtop + 1)
+      if (['pageup', 'pgup', 'prior', 'b'].includes(kn)) return vscroll(vtop - vrows)
+      if (['pagedown', 'pgdn', 'pgdown', 'next', 'space', 'f'].includes(kn)) return vscroll(vtop + vrows)
+      if (kn === 'home') return vscroll(0)
+      if (kn === 'end') return vscroll(vmax)
       if (['escape', 'esc', 'v', 'q', 'return', 'backspace', 'left'].includes(k.key)) {
         surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
         return surface.post({ viewClose: true })
