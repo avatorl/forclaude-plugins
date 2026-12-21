@@ -11,8 +11,8 @@ const AUDIT = 'audit'
 const FILES = 'files'
 const GIT = 'git'
 const AGENTS = 'agents'
-// Tab order: Audit, Files, Git, Agents.
-const TABS = [AUDIT, FILES, GIT, AGENTS]
+// Tab order: Files, Git, Agents, Audit.
+const TABS = [FILES, GIT, AGENTS, AUDIT]
 const BG = '#000000'
 
 // Persisted lists behind the Changes and Agents tabs.
@@ -170,8 +170,8 @@ type CanOpen = {
   ui: { open: (a: { id: string; title?: string; backgroundColor?: string; focus?: true }) => Promise<{ isPlaced: boolean; reason?: string }> }
 }
 
-// Tabs follow the order they are opened in: Audit, Changes, Agents. The tab
-// asked for (Audit by default) is opened once more at the end, asking for focus,
+// Tabs follow the order they are opened in: Files, Git, Agents, Audit. The tab
+// asked for (Files by default) is opened once more at the end, asking for focus,
 // so it is the tab that shows. Focus is only a request: it is refused while the
 // prompt holds text, in which case the tab that shows is whichever the surface
 // picks.
@@ -182,7 +182,7 @@ type CanClose = { ui: { close: (a: { id: string }) => Promise<void> } }
 // Opens the three tabs and answers whether the pane was actually drawn. The engine
 // can accept an open and still not draw it (no room, or no screen attached), so
 // the caller should say so instead of claiming it opened.
-const openPanes = async ($: CanOpen & CanClose, focusId: string = AUDIT) => {
+const openPanes = async ($: CanOpen & CanClose, focusId: string = FILES) => {
   // In a resumed or reloaded session the engine can still hold the pane from
   // before, and opening an id that is already "open" only retitles it without
   // drawing anything. Closing first makes every open a fresh one.
@@ -203,13 +203,14 @@ const closePanes = async ($: CanOpen & { ui: { close: (a: { id: string }) => Pro
 // True when a request (a command argument, or the skill's) asks to close.
 const wantsClose = (text: string) => /\bclose\b/i.test(text)
 
-// Which tab a request names ("audit", "Files tab", "git", "agents"); Audit when none.
+// Which tab a request names ("audit", "Files tab", "git", "agents"); Files when none.
 const tabFor = (text: string): string => {
   const t = text.toLowerCase()
+  if (/\baudit\b/.test(t)) return AUDIT
   if (/\b(files?|changes?|explorer)\b/.test(t)) return FILES
   if (/\bgit\b/.test(t)) return GIT
   if (/\bagents?\b/.test(t)) return AGENTS
-  return AUDIT
+  return FILES
 }
 
 // Audit tab: reads the audit log written by ~/.claude/hooks/audit.py and
@@ -413,7 +414,7 @@ export const register: Register = on => {
   // At session start: register /side-pane and start the timer. The pane is NOT
   // opened here; it opens only when the user runs /side-pane or asks Claude to.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|files|git|agents|close]' })
+    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[files|git|agents|audit|close]' })
 
     // One timer, every 5 s, that works only for the tab being shown:
     // - Audit (every other tick, so every 10 s): the log is written by other

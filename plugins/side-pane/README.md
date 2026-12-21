@@ -4,10 +4,10 @@
 
 It does not open by itself: type `/side-pane` (or ask Claude to open it) when you want it. Once open, it updates as Claude works. It has four tabs:
 
-- **Audit** (shown first): the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 - **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
+- **Audit**: the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 
 The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service.
 
@@ -28,7 +28,7 @@ Then restart Claude Code, or run `/reload-plugins`.
 
 ## Opening and closing it
 
-- `/side-pane` opens the pane on Audit. `/side-pane changes` or `/side-pane agents` opens it on another tab. `/side-pane close` closes it.
+- `/side-pane` opens the pane on Files. `/side-pane git`, `/side-pane agents` or `/side-pane audit` opens it on another tab. `/side-pane close` closes it.
 - Or just ask Claude: "open the Agents tab", "open side pane", "close pane". The plugin's `side-pane` skill does it for you.
 - Closing any tab with its X button closes the whole pane.
 
