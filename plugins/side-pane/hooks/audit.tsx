@@ -116,9 +116,6 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
 
   // Keys: d / f / a toggle a filter; arrows, page keys, Home and End move.
   surface.onKey(k => {
-    // `[` and `]` move to the previous or next tab of the pane.
-    if (k.key === '[') return surface.post({ tab: 'prev' })
-    if (k.key === ']') return surface.post({ tab: 'next' })
     const st = KEY_OF[k.key]
     if (st) return toggle(st)
     if (rows.length === 0) return

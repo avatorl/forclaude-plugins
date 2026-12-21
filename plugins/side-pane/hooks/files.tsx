@@ -94,9 +94,6 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   }
 
   surface.onKey(k => {
-    // `[` and `]` move to the previous or next tab of the pane.
-    if (k.key === '[') return surface.post({ tab: 'prev' })
-    if (k.key === ']') return surface.post({ tab: 'next' })
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
       if (showSummary) return put({ sel, top, summary: false })
@@ -176,7 +173,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint2 = ''
   if (mode === 'session') {
     hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
-    hint2 = explorer ? '←/→ view · o Total Commander · [ ] tab' : '←/→ Explorer / Changes · [ ] tab'
+    hint2 = explorer ? '←/→ view · o Total Commander' : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
@@ -184,7 +181,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     hint1 = 'i git init'
     hint2 = 'r refresh'
   } else if (rows.length > 0) {
-    hint1 = '↑/↓ select · Enter open · c commit · [ ] tab'
+    hint1 = '↑/↓ select · Enter open · c commit'
     hint2 = 's summary · r refresh · o Total Commander'
   } else {
     hint1 = 'r refresh'

@@ -56,9 +56,9 @@ The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session
 
 The footer's last line suggests `/guard-log-review`, a personal skill that explains blocked calls. It is not part of this plugin, so ignore it if you don't have it.
 
-### Moving between tabs
+### Keyboard
 
-Press `Ctrl+X` then `Tab` to move the keyboard from the prompt to the pane. In the pane, `[` goes to the previous tab and `]` to the next one (Audit, Files, Git, Agents, then round again) on every tab; the Agents tab shows them as two small buttons at the bottom. `Escape` gives the keyboard back to the prompt.
+Press `Ctrl+X` then `Tab` to move the keyboard from the prompt to the pane; `Escape` gives it back to the prompt. Switch tabs by clicking them.
 
 ### Files
 
