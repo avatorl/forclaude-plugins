@@ -324,6 +324,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // "wheel" or "scroll" in it, and a direction from the type, a delta or a button.
     if (viewing) {
       const q = p as any
+      // TEMPORARY: show the last pointer event in the footer to learn what the wheel sends.
+      if (q.type !== 'down') surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop, dbg: JSON.stringify(q).slice(0, 60) } as any)
       const tag = `${q.type ?? ''} ${q.button ?? ''} ${q.direction ?? ''}`.toLowerCase()
       if (!/wheel|scroll/.test(tag)) return
       const delta = Number(q.deltaY ?? q.dy ?? q.delta ?? 0)
@@ -376,7 +378,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       {showSummary ? (
         <Text color={DARK}>{clipEnd('Summary of uncommitted changes (haiku)', width)}</Text>
       ) : viewing ? (
-        <Text color={DARK}>{clipStart(`${props.view!.name} · line ${Math.min(vtop + 1, Math.max(1, vlines.length))}-${Math.min(vtop + vrows, vlines.length)} of ${vlines.length}`, width)}</Text>
+        <Text color={DARK}>{clipStart(`${props.view!.name} · ${(surface.state as any)?.dbg ?? ''} line ${Math.min(vtop + 1, Math.max(1, vlines.length))}-${Math.min(vtop + vrows, vlines.length)} of ${vlines.length}`, width)}</Text>
       ) : explorer ? (
         <Text color={DARK}>{clipStart(`${entries.filter(en => !en.special && en.name !== '..').length} items · ${props.explorerDir ?? ''}`, width)}</Text>
       ) : rows.length > 0 ? (
