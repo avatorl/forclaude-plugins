@@ -17,12 +17,14 @@ type Row = {
 // One item of the Explorer view: a file or folder at the top of the session's folder.
 type Entry = { name: string; isDir: boolean; special?: 'tc' }
 type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
-type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string }
+type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string; lastClick?: { i: number; t: number } }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
 // footer takes the last four rows (a blank spacer, the count, two lines of hints).
 const PER = 3
+// Two clicks on the same row this close together (in ms) count as a double click.
+const HALF_SECOND = 500
 
 // File name colors: markdown is light blue, bright blue when selected; any
 // other file is the default color, white when selected.
@@ -93,6 +95,21 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     put({ sel: s, top: t })
   }
 
+  // Enter, or a double click, on an Explorer row: the top row opens the session
+  // folder in Total Commander, ".." goes up, a folder is entered, a file is opened.
+  const activate = (index: number) => {
+    const entry = entries[index]
+    if (entry?.special === 'tc') {
+      surface.post({ openCurrent: true })
+    } else if (entry?.name === '..' && entry.isDir) {
+      put({ sel: -1, top: 0, want: hereName })
+      surface.post({ cdUp: true })
+    } else if (entry?.isDir) {
+      put({ sel: -1, top: 0 })
+      surface.post({ cd: entry.name })
+    } else if (entry) surface.post({ openEntry: entry.name })
+  }
+
   surface.onKey(k => {
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
@@ -135,17 +152,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     else if (k.key === 'end') move(n - 1)
     else if (k.key === 'return') {
       if (explorer) {
-        // Enter goes into a folder (".." goes up) or opens a file.
-        const entry = entries[sel]
-        if (entry?.special === 'tc') {
-          surface.post({ openCurrent: true })
-        } else if (entry?.name === '..' && entry.isDir) {
-          put({ sel: -1, top: 0, want: hereName })
-          surface.post({ cdUp: true })
-        } else if (entry?.isDir) {
-          put({ sel: -1, top: 0 })
-          surface.post({ cd: entry.name })
-        } else if (entry) surface.post({ openEntry: entry.name })
+        activate(sel)
       } else {
         const row = rows[sel]
         if (row) surface.post({ open: row.path })
@@ -161,7 +168,14 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? -1 : 0, top: 0, sub: p.x < 12 ? 'explorer' : 'changes' })
     const y = p.y - HEADER
     const i = top + Math.floor(y / per)
-    if (y >= 0 && y < visible * per && i < n) put({ sel: i, top })
+    if (y >= 0 && y < visible * per && i < n) {
+      // The pointer events carry no click count, so a double click is two clicks on
+      // the same Explorer row within HALF_SECOND.
+      const now = Date.now()
+      const last = surface.state?.lastClick
+      if (explorer && last && last.i === i && now - last.t < HALF_SECOND) return activate(i)
+      surface.setState({ sel: i, top, summary: surface.state?.summary, sub: surface.state?.sub, lastClick: { i, t: now } })
+    }
   })
 
   // Footer, four rows: a blank spacer, the count (or why the list is empty), and
