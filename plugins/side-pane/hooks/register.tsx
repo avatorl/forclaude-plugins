@@ -606,14 +606,17 @@ export const register: Register = on => {
         $.ui.toast('A commit is already running.')
         return {}
       }
+      // Claim the slot before the first await: a second `c` that arrives while the
+      // agent is still starting must see it taken, or two agents would start.
+      commitRunning = true
       const started = await $.agent
         .spawn({ prompt: COMMIT_PROMPT, description: COMMIT_DESC, subagentType: 'general-purpose', model: 'haiku' })
         .catch(() => undefined)
       if (!started || 'deny' in started) {
+        commitRunning = false
         $.ui.toast(`The commit could not be started${started && 'deny' in started && started.deny ? `: ${started.deny}` : '.'}`)
         return {}
       }
-      commitRunning = true
       const runId = `${Date.now()}-${runCounter++}`
       const agentId = started.agentId
       await update($, agents, l =>
