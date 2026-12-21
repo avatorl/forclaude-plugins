@@ -50,7 +50,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const mode = props.mode ?? 'session'
   const rows = mode === 'git' ? (props.git ?? []) : props.rows
   // The Files tab's two views (buttons in a header row): Changes or Explorer.
-  const explorer = mode === 'session' && surface.state?.sub === 'explorer'
+  // Explorer is the default view; Changes is the other.
+  const explorer = mode === 'session' && surface.state?.sub !== 'changes'
   const entries = explorer ? (props.explorer ?? []) : []
   // Number of items in the list now showing, and how many screen rows each takes.
   const n = explorer ? entries.length : rows.length
@@ -68,7 +69,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
   // A negative saved selection means "the default": in the Explorer, inside a
   // subfolder, the ".." row (so Enter goes straight back up); otherwise the first row.
-  const saved = surface.state?.sel ?? 0
+  const saved = surface.state?.sel ?? -1
   const sel = saved < 0 ? (explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0) : Math.min(saved, Math.max(0, n - 1))
   const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / per)) : n
   const maxTop = Math.max(0, n - visible)
@@ -99,8 +100,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // `i`: create a repository, offered only when git said there is none here.
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
     // Files tab: left and right switch between Changes and Explorer.
-    if (mode === 'session' && k.key === 'left') return put({ sel: 0, top: 0, sub: 'changes' })
-    if (mode === 'session' && k.key === 'right') return put({ sel: -1, top: 0, sub: 'explorer' })
+    if (mode === 'session' && k.key === 'left') return put({ sel: -1, top: 0, sub: 'explorer' })
+    if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'changes' })
     // Explorer: Backspace goes up a folder; `o` opens the selected folder in Total Commander.
     if (explorer && k.key === 'backspace' && props.explorerUp) {
       put({ sel: -1, top: 0 })
@@ -147,8 +148,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // footer is the last row.
   surface.onPointer(p => {
     if (p.type !== 'down') return
-    // The header row holds the two view names: left half Changes, right half Explorer.
-    if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? 0 : -1, top: 0, sub: p.x < 12 ? 'changes' : 'explorer' })
+    // The header row holds the two view names: left half Explorer, right half Changes.
+    if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? -1 : 0, top: 0, sub: p.x < 12 ? 'explorer' : 'changes' })
     const y = p.y - HEADER
     const i = top + Math.floor(y / per)
     if (y >= 0 && y < visible * per && i < n) put({ sel: i, top })
@@ -163,7 +164,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint2 = ''
   if (mode === 'session') {
     hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
-    hint2 = explorer ? '←/→ view · o Total Commander' : '←/→ Changes / Explorer'
+    hint2 = explorer ? '←/→ view · o Total Commander' : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
@@ -198,13 +199,13 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   )
 
   // Files tab header: the two views as buttons, the one showing in brackets. A
-  // click on the left half picks Changes, on the right half Explorer.
+  // click on the left half picks Explorer, on the right half Changes.
   const header =
     mode === 'session' ? (
       <Text>
-        <Text bold={!explorer} color={!explorer ? 'white' : DARK}>{!explorer ? '[Changes]' : ' Changes '}</Text>
-        <Text> </Text>
         <Text bold={explorer} color={explorer ? 'white' : DARK}>{explorer ? '[Explorer]' : ' Explorer '}</Text>
+        <Text> </Text>
+        <Text bold={!explorer} color={!explorer ? 'white' : DARK}>{!explorer ? '[Changes]' : ' Changes '}</Text>
       </Text>
     ) : null
 
