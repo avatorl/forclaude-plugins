@@ -806,11 +806,11 @@ export const register: Register = on => {
       if (known) await openFolder($, path, true)
       return {}
     }
-    // The top row of the Explorer view: open the folder being shown in Total Commander.
+    // The top row of the Explorer view: open the session's own folder (not the
+    // subfolder being shown) in Total Commander.
     if (fromList && data?.openCurrent === true) {
       const root = await $.session.cwd().catch(() => '')
-      const here = explorerPath || root
-      if (here) await openFolder($, here)
+      if (root) await openFolder($, root)
       return {}
     }
     // `o` on an Explorer item: a folder opens in Total Commander (or Windows Explorer
@@ -868,8 +868,8 @@ export const register: Register = on => {
       .slice(0, 500)
     const canGoUp = !!root && !sameDir(explorerPath, root)
     if (canGoUp) explorer.unshift({ name: '..', isDir: true })
-    // The first row opens the folder being shown in Total Commander.
-    explorer.unshift({ name: 'Open this folder in Total Commander', isDir: false, special: 'tc' } as any)
+    // The first row opens the session's folder in Total Commander.
+    explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' } as any)
     const explorerDir = explorerPath
     return (
       <Box flexDirection="column">
