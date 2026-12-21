@@ -12,12 +12,12 @@ type Row = {
 }
 // `git` is the list from git status, or null until the person first asks for it;
 // `gitNote` says why it is empty when git could not answer.
-type Props = { rows: Row[]; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; cols?: number }
-type State = { sel: number; top?: number; mode?: 'session' | 'git' }
+type Props = { rows: Row[]; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
+type State = { sel: number; top?: number; mode?: 'session' | 'git'; summary?: boolean }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
-// footer takes the last three rows (a blank spacer, then two lines).
+// footer takes the last four rows (a blank spacer, the count, two lines of hints).
 const PER = 3
 // The header row (the two view names) sits above the list.
 const HEADER = 1
@@ -47,6 +47,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // or what git reports as changed (git). `g` or a click on the header switches.
   const mode = surface.state?.mode ?? 'session'
   const rows = mode === 'git' ? (props.git ?? []) : props.rows
+  // The summary view (Git only) replaces the list with a short written summary.
+  const showSummary = mode === 'git' && surface.state?.summary === true
   const toggle = () => {
     const next = mode === 'git' ? 'session' : 'git'
     surface.setState({ sel: 0, top: 0, mode: next })
@@ -59,7 +61,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
   const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, rows.length - 1))
-  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 3 - HEADER) / PER)) : rows.length
+  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / PER)) : rows.length
   const maxTop = Math.max(0, rows.length - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
   if (sel < top) top = sel
@@ -74,6 +76,14 @@ const Files: ClientModule<Props, State> = (props, surface) => {
 
   surface.onKey(k => {
     if (k.key === 'g') return toggle()
+    // `s`: show or hide the haiku summary of the uncommitted changes.
+    if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
+      if (showSummary) return surface.setState({ sel, top, mode, summary: false })
+      surface.setState({ sel, top, mode, summary: true })
+      return surface.post({ summary: true })
+    }
+    // In the summary view `r` asks for a new summary; nothing else applies.
+    if (showSummary) return k.key === 'r' ? surface.post({ summary: true }) : undefined
     // `r`: read git again (the Git view is otherwise read only when switched to).
     if (k.key === 'r' && mode === 'git') return surface.post({ git: true })
     // `c`: ask the hooks module to start the commit helper (only with changes listed).
@@ -103,17 +113,35 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (y >= 0 && y < visible * PER && i < rows.length) surface.setState({ sel: i, top, mode })
   })
 
-  // Footer, two rows. Session view: the count with the tools it covers, then the
-  // key hints. Git view: the count, then the hints. An empty list says why.
+  // Footer, four rows: a blank spacer, the count (or why the list is empty), and
+  // the key hints split over two rows so each fits the pane's width.
   const TOOLS = '(Write, Edit, NotebookEdit)'
   const what = mode === 'git' ? '(git status)' : TOOLS
   const empty = mode === 'git' ? (props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes') : 'No changed files yet'
-  // The last hint names the view that `g` switches to.
-  const hints = mode === 'git' ? '↑/↓ select · Enter open · c commit · r refresh · g Session' : '↑/↓ select · Enter open · g Git'
+  let hint1 = ''
+  let hint2 = ''
+  if (mode === 'session') {
+    hint1 = rows.length > 0 ? '↑/↓ select · Enter open' : TOOLS
+    hint2 = 'g Git'
+  } else if (showSummary) {
+    hint1 = 's list · r redo'
+    hint2 = 'g Session'
+  } else if (props.gitNotRepo) {
+    hint1 = 'i git init'
+    hint2 = 'r refresh · g Session'
+  } else if (rows.length > 0) {
+    hint1 = '↑/↓ select · Enter open · c commit'
+    hint2 = 's summary · r refresh · g Session'
+  } else {
+    hint1 = 'r refresh'
+    hint2 = 'g Session'
+  }
   const footer = (
     <Box flexDirection="column">
       <Text> </Text>
-      {rows.length > 0 ? (
+      {showSummary ? (
+        <Text color={DARK}>{clipEnd('Summary of uncommitted changes (haiku)', width)}</Text>
+      ) : rows.length > 0 ? (
         <Text>
           <Text color={LIGHT}>{`${rows.length} `}</Text>
           <Text color={DARK}>{clipEnd(`changed ${what}`, Math.max(0, width - `${rows.length} `.length))}</Text>
@@ -121,7 +149,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ) : (
         <Text color={DARK}>{clipEnd(empty, width)}</Text>
       )}
-      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? (props.gitNotRepo ? 'i git init · r refresh · g Session' : 'r refresh · g Session') : `${TOOLS} · g Git`, width)}</Text>
+      <Text color={DARK}>{clipEnd(hint1, width)}</Text>
+      <Text color={DARK}>{clipEnd(hint2, width)}</Text>
     </Box>
   )
 
@@ -137,7 +166,13 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     <Box flexDirection="column" height="100%">
       {header}
       <Box flexDirection="column" flexGrow={1}>
-        {rows.slice(top, top + visible).map((r, k) => {
+        {showSummary ? (
+          <Box flexDirection="column">
+            <Text> </Text>
+            <Text wrap="wrap">{props.summaryBusy ? 'Summarising the changes…' : props.summary || 'No summary yet. Press r to try again.'}</Text>
+          </Box>
+        ) : null}
+        {showSummary ? [] : rows.slice(top, top + visible).map((r, k) => {
           const i = top + k
           return (
             <Box key={r.path} flexDirection="column">

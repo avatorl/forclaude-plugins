@@ -261,6 +261,45 @@ let gitRows: GitRow[] | null = null
 let gitNote = ''
 // True when the session's folder is not in a repository (then `i` may run git init).
 let gitNotRepo = false
+// The Git view's `s` key: a short summary of the uncommitted changes, written by
+// haiku. The plugin reads the diff with git itself and sends it through the
+// session's own model client, so no helper agent and no permission prompt.
+let summaryText = ''
+let summaryBusy = false
+// WARNING: the diff text leaves this machine for the model service the session
+// already uses. It is cut to SUMMARY_MAX characters so a huge change cannot make
+// a huge request, and `--no-ext-diff --no-textconv` stop the repository's own
+// settings from running programs while the diff is read.
+const SUMMARY_MAX = 40000
+const summarise = async ($: any): Promise<void> => {
+  summaryBusy = true
+  summaryText = ''
+  $.ui.invalidate('ui.render')
+  try {
+    const diff = await $.process.run(['git', 'diff', 'HEAD', '--no-ext-diff', '--no-textconv'])
+    const st = await $.process.run(['git', 'status', '--porcelain=v1', '--untracked-files=all'])
+    const changes = String(diff.stdout).slice(0, SUMMARY_MAX)
+    const names = String(st.stdout).slice(0, 4000)
+    if (!changes.trim() && !names.trim()) {
+      summaryText = 'There are no uncommitted changes to summarise.'
+    } else {
+      const asked = await $.model.complete({
+        model: 'haiku',
+        system: 'You summarise uncommitted git changes for a developer. Be brief and plain.',
+        prompt:
+          'Summarise these uncommitted changes in at most 6 short lines: what changed and why it matters. ' +
+          'No preamble. New untracked files appear only in the status list.\n\nSTATUS:\n' + names + '\n\nDIFF:\n' + changes,
+        maxTokens: 400,
+      })
+      summaryText = asked.isAnswered ? asked.text.trim() : 'The summary could not be made (the model did not answer). Press r to try again.'
+    }
+  } catch {
+    summaryText = 'The summary could not be made (git or the model could not be reached). Press r to try again.'
+  }
+  summaryBusy = false
+  $.ui.invalidate('ui.render')
+}
+
 const loadGit = async ($: any): Promise<void> => {
   try {
     const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'])
@@ -596,7 +635,7 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown } | null
+    const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -604,6 +643,10 @@ export const register: Register = on => {
     // `c` in the Git view: a helper agent on haiku commits the changes. The
     // person's permission settings apply to it as to any agent. It is listed on the
     // Agents tab, and the Git view is read again when it finishes.
+    if (e.element === 'files' && data?.summary === true) {
+      if (!summaryBusy) void summarise($)
+      return {}
+    }
     if (e.element === 'files' && data?.commit === true) {
       if (commitRunning) {
         $.ui.toast('A commit is already running.')
@@ -694,7 +737,7 @@ export const register: Register = on => {
     const git = gitRows === null ? null : [...gitRows].sort((a, b) => a.path.localeCompare(b.path)).map(shape)
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ rows, git, gitNote, gitNotRepo, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ rows, git, gitNote, gitNotRepo, summary: summaryText, summaryBusy, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })
