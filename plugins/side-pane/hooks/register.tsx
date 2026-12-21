@@ -49,7 +49,7 @@ const COMMIT_PROMPT =
 // never above the session's folder.
 let explorerPath = ''
 // The Markdown file the Explorer is showing in place of its list (set by `v`), or null.
-let viewDoc: { name: string; text: string } | null = null
+let viewDoc: { tab: 'files' | 'git'; name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string } | null = null
 // Largest file `v` will read; a bigger one is cut here.
 const VIEW_MAX = 200_000
 const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
@@ -414,6 +414,11 @@ const loadGit = async ($: any): Promise<void> => {
   }
 }
 
+// True when a path is one the Changes list or the Git list shows. Only such a path is
+// ever read, diffed or copied, so a message cannot name an arbitrary file.
+const isListed = async ($: any, path: string): Promise<boolean> =>
+  (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
+
 export const register: Register = on => {
   // At session start: register /side-pane and start the timer. The pane is NOT
   // opened here; it opens only when the user runs /side-pane or asks Claude to.
@@ -703,7 +708,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // Both the Changes and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { view?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -793,17 +798,89 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
-    if (fromList && typeof data?.view === 'string') {
-      const wanted = data.view
-      const root = await $.session.cwd().catch(() => '')
-      const here = explorerPath || root
-      const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind !== 'dir' && clean(en.name) === wanted) : undefined
-      if (found && /\.md$/i.test(wanted)) {
-        const text: string | undefined = await $.fs.read(joinDir(here, found.name)).catch(() => undefined)
-        if (typeof text === 'string') viewDoc = { name: wanted, text: text.length > VIEW_MAX ? text.slice(0, VIEW_MAX) + '\n\n…(file cut here)' : text }
-        else $.ui.toast('That file could not be read.')
+    // Which tab asked: the viewer then shows only on that tab.
+    const tab: 'files' | 'git' = e.element === 'git' ? 'git' : 'files'
+    const extOf = (n: string) => (/\.([A-Za-z0-9]+)$/.exec(n)?.[1] ?? '').toLowerCase()
+    // `v`: show a file's content. From the Explorer it is a file name in the folder
+    // being shown (matched against a fresh listing); from Changes or Git it is a path
+    // in the list. Markdown is formatted; any other text file is shown with line
+    // numbers; a file with binary content is refused.
+    if (fromList && (typeof data?.view === 'string' || typeof data?.viewPath === 'string')) {
+      let path = ''
+      let name = ''
+      if (typeof data.view === 'string') {
+        const wanted = data.view
+        const root = await $.session.cwd().catch(() => '')
+        const here = explorerPath || root
+        const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind !== 'dir' && clean(en.name) === wanted) : undefined
+        if (found) {
+          path = joinDir(here, found.name)
+          name = wanted
+        }
+      } else if (await isListed($, data.viewPath as string)) {
+        path = data.viewPath as string
+        name = clean(split(path).name)
+      }
+      if (path) {
+        const size: number = await $.fs.stat(path).then((s: { size: number }) => s.size, () => -1)
+        const text: string | undefined = size < 0 ? undefined : await $.fs.read(path, { offset: 0, length: Math.min(size, VIEW_MAX + 1) }).catch(() => undefined)
+        if (typeof text !== 'string') $.ui.toast('That file could not be read.')
+        else if (text.slice(0, 8000).includes('\u0000')) $.ui.toast(`${name} looks like a binary file, so it cannot be shown here.`)
+        else {
+          const ext = extOf(name)
+          viewDoc = { tab, name, ext, kind: ext === 'md' || ext === 'markdown' ? 'md' : 'text', text: text.length > VIEW_MAX ? text.slice(0, VIEW_MAX) + '\n\n…(file cut here)' : text }
+        }
       }
       $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `d` on a Changes or Git row: the file's uncommitted changes as a diff. A file
+    // git does not track yet is shown whole, every line as added.
+    // WARNING: this runs git on a path from the list only, with the repository's
+    // diff and text-conversion programs switched off, so it cannot run anything else.
+    if (fromList && typeof data?.diffPath === 'string') {
+      const path = data.diffPath
+      if (await isListed($, path)) {
+        const name = clean(split(path).name)
+        const ran = await $.process.run(['git', 'diff', 'HEAD', '--no-ext-diff', '--no-textconv', '--', path]).catch(() => undefined)
+        let text = ''
+        if (!ran || ran.exitCode !== 0) {
+          $.ui.toast('Git could not show a diff for this file (is the folder a git repository?).')
+        } else {
+          text = String(ran.stdout)
+          if (!text.trim()) {
+            const size: number = await $.fs.stat(path).then((s: { size: number }) => s.size, () => -1)
+            const whole: string | undefined = size < 0 ? undefined : await $.fs.read(path, { offset: 0, length: Math.min(size, VIEW_MAX) }).catch(() => undefined)
+            const tracked = await $.process.run(['git', 'ls-files', '--error-unmatch', '--', path]).catch(() => undefined)
+            if (typeof whole === 'string' && tracked && tracked.exitCode !== 0 && !whole.slice(0, 8000).includes('\u0000'))
+              text = `New file (not tracked by git yet): ${name}\n` + whole.split('\n').map(l => `+${l}`).join('\n')
+            else text = 'No differences from the last commit.'
+          }
+          viewDoc = { tab, name: `${name} (diff)`, ext: 'diff', kind: 'diff', text: text.length > VIEW_MAX ? text.slice(0, VIEW_MAX) + '\n…(diff cut here)' : text }
+        }
+      }
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `@` on a row: put `@path` (relative to the session's folder, with / separators)
+    // on the clipboard, ready to paste into the prompt. There is no call that types
+    // into the prompt box itself, so the clipboard is the way.
+    if (fromList && (typeof data?.refEntry === 'string' || typeof data?.refPath === 'string')) {
+      const root = await $.session.cwd().catch(() => '')
+      let path = ''
+      if (typeof data.refEntry === 'string') {
+        const here = explorerPath || root
+        const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === data.refEntry) : undefined
+        if (found) path = joinDir(here, found.name) + (found.kind === 'dir' ? '/' : '')
+      } else if (await isListed($, data.refPath as string)) path = data.refPath as string
+      if (path) {
+        const norm = path.replace(/\\/g, '/')
+        const base = root.replace(/\\/g, '/').replace(/\/+$/, '')
+        const rel = base && norm.toLowerCase().startsWith(base.toLowerCase() + '/') ? norm.slice(base.length + 1) : norm
+        const ref = `@${rel}`
+        const copied = await $.ui.copy({ text: ref }).catch(() => ({ isCopied: false }))
+        $.ui.toast(copied.isCopied ? `Copied ${clean(ref)}. Paste it into the prompt.` : 'The clipboard could not be used here.')
+      }
       return {}
     }
     // Explorer view: go into a folder, or up one level. The name is matched against
@@ -907,7 +984,7 @@ export const register: Register = on => {
     const explorerDir = explorerPath
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), explorerUp: canGoUp, view: viewDoc, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), explorerUp: canGoUp, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })
@@ -932,7 +1009,7 @@ export const register: Register = on => {
         <Client
           key="git"
           module="./files.tsx"
-          props={{ mode: 'git', rows: [], git, gitNote, gitNotRepo, summary: summaryText, summaryBusy, cols: bodyCols(e) }}
+          props={{ mode: 'git', rows: [], git, gitNote, gitNotRepo, summary: summaryText, summaryBusy, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }}
           width="100%"
           height={bodyRows(e)}
           autoFocus

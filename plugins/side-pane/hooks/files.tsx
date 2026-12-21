@@ -16,7 +16,7 @@ type Row = {
 // `gitNote` says why it is empty when git could not answer.
 // One item of the Explorer view: a file or folder at the top of the session's folder.
 type Entry = { name: string; isDir: boolean; special?: 'tc' }
-type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; view?: { name: string; text: string } | null; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
+type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; view?: { name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string } | null; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
 type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string; vtop?: number; lastClick?: { i: number; t: number } }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
@@ -167,6 +167,63 @@ const renderMarkdown = (text: string, width: number): VLine[] => {
   return out
 }
 
+// A diff, one screen line per diff line, colored by its first character.
+const diffLines = (text: string, width: number): VLine[] =>
+  text.replace(/\r\n?/g, '\n').split('\n').map(raw => {
+    const line = clipEnd(raw.replace(/\t/g, '  '), width)
+    if (/^(diff --git|index |new file|deleted file|similarity|rename |--- |\+\+\+ |New file)/.test(raw)) return [{ t: line, color: '#8a8a8a', bold: true }]
+    if (raw.startsWith('@@')) return [{ t: line, color: '#56b6c2' }]
+    if (raw.startsWith('+')) return [{ t: line, color: '#7ec27e' }]
+    if (raw.startsWith('-')) return [{ t: line, color: '#ff6b6b' }]
+    return [{ t: line }]
+  })
+
+// Words that get a color in a text file: a small shared list, not a full highlighter.
+const KEYWORDS = new Set(
+  ('function const let var return if else for while do switch case break continue new class interface type enum import export from as default try catch finally throw async await ' +
+    'def elif lambda pass with yield None True False self public private protected static void int string bool null true false using namespace fn pub struct impl match ' +
+    'select from where join group order by insert update delete create table define measure var return param foreach in not and or').split(' '),
+)
+// Which comment marker a file type uses: `//`, `#` or `--` (an empty list for none).
+const commentMarks = (ext: string): string[] =>
+  /^(ts|tsx|js|jsx|mjs|cjs|cs|java|go|rs|c|h|cpp|hpp|kt|swift|php|css|scss|less|jsonc|dax|tmdl)$/.test(ext) ? ['//']
+  : /^(py|ps1|psm1|sh|bash|rb|r|yaml|yml|toml|ini|cfg|conf|pq|gitignore)$/.test(ext) ? ['#']
+  : /^(sql|lua|hs)$/.test(ext) ? ['--'] : []
+
+// A text file, one screen line per file line, with line numbers and light color:
+// comments grey, strings green, numbers orange, keywords blue. Long lines are cut.
+const codeLines = (text: string, ext: string, width: number): VLine[] => {
+  const src = text.replace(/\r\n?/g, '\n').split('\n')
+  const gutter = String(src.length).length
+  const marks = commentMarks(ext)
+  const room = Math.max(8, width - gutter - 3)
+  const re = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\b\d[\d.]*\b)|(\b[A-Za-z_]+\b)/g
+  return src.map((raw, i) => {
+    const line = clipEnd(raw.replace(/\t/g, '  '), room)
+    const out: VLine = [{ t: `${String(i + 1).padStart(gutter)} │ `, color: '#5c5c5c' }]
+    // A comment runs from its marker to the end of the line.
+    let code = line
+    let comment = ''
+    for (const m of marks) {
+      const at = line.indexOf(m)
+      if (at >= 0 && (comment === '' || at < line.length - comment.length)) {
+        code = line.slice(0, at)
+        comment = line.slice(at)
+      }
+    }
+    let last = 0
+    for (let m = re.exec(code); m; m = re.exec(code)) {
+      if (m.index > last) out.push({ t: code.slice(last, m.index) })
+      const color = m[1] ? '#98c379' : m[2] ? '#d19a66' : KEYWORDS.has(m[3] ?? '') ? '#7aa2f7' : undefined
+      out.push({ t: m[0], color })
+      last = m.index + m[0].length
+    }
+    if (last < code.length) out.push({ t: code.slice(last) })
+    if (comment) out.push({ t: comment, color: '#6a737d' })
+    return out
+  })
+}
+
 // Surface module: draws the changed-files list. Up/Down move, Enter asks the
 // hooks module (via post) to open the selected file, or show it in Explorer.
 const Files: ClientModule<Props, State> = (props, surface) => {
@@ -207,8 +264,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         ? explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0
         : Math.min(saved, Math.max(0, n - 1))
   // Markdown viewer: when the hooks module sends a document, it replaces the list.
-  const viewing = explorer && !!props.view
-  const vlines = viewing ? renderMarkdown(props.view!.text, width) : []
+  const viewing = !!props.view
+  const vlines = !props.view ? [] : props.view.kind === 'md' ? renderMarkdown(props.view.text, width) : props.view.kind === 'diff' ? diffLines(props.view.text, width) : codeLines(props.view.text, props.view.ext, width)
   const vrows = surface.rows > 0 ? Math.max(1, surface.rows - 4 - HEADER) : Math.max(1, vlines.length)
   const vmax = Math.max(0, vlines.length - vrows)
   const vtop = Math.min(surface.state?.vtop ?? 0, vmax)
@@ -244,7 +301,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   }
 
   surface.onKey(k => {
-    // Viewer keys: scroll, or close with v, q (Esc is taken by Claude Code), Enter, Backspace or ←.
+    // Viewer keys: scroll, or close with v (or d in a diff), q (Esc is taken by Claude Code), Enter, Backspace or ←.
     if (viewing) {
       // Key names differ between terminals (pageup, PageUp, pgdn, next...), so the
       // name is lower-cased and stripped of anything but letters before comparing.
@@ -255,20 +312,27 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       if (['pagedown', 'pgdn', 'pgdown', 'next', 'space'].includes(kn)) return vscroll(vtop + vrows)
       if (kn === 'home') return vscroll(0)
       if (kn === 'end') return vscroll(vmax)
-      if (['escape', 'esc', 'v', 'q', 'return', 'backspace', 'left'].includes(k.key)) {
+      if (['escape', 'esc', 'v', 'q', 'return', 'backspace', 'left'].includes(k.key) || (k.key === 'd' && props.view?.kind === 'diff')) {
         surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
         return surface.post({ viewClose: true })
       }
       return
     }
-    // Explorer: `v` shows a Markdown file's content, formatted, in place of the list.
-    if (explorer && k.key === 'v') {
-      const entry = entries[sel]
-      if (entry && !entry.isDir && !entry.special && /\.md$/i.test(entry.name)) {
-        surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
-        return surface.post({ view: entry.name })
-      }
-      return
+    // `v` shows a file's content in place of the list (Markdown formatted, other text
+    // with line numbers); `d` shows a Changes or Git row's diff; `@` copies `@path` for
+    // the prompt. The hooks module checks the name or path before acting on it.
+    if (!showSummary && (k.key === 'v' || k.key === 'd' || k.key === '@')) {
+      const entry = explorer ? entries[sel] : undefined
+      const row = explorer ? undefined : rows[sel]
+      const isFile = !!entry && !entry.special && entry.name !== '..' && !entry.isDir
+      const ref = !!entry && !entry.special && entry.name !== '..'
+      surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
+      if (k.key === 'v' && isFile) return surface.post({ view: entry!.name })
+      if (k.key === 'v' && row) return surface.post({ viewPath: row.path })
+      if (k.key === 'd' && row) return surface.post({ diffPath: row.path })
+      if (k.key === '@' && ref) return surface.post({ refEntry: entry!.name })
+      if (k.key === '@' && row) return surface.post({ refPath: row.path })
+      if (k.key !== 'd') return
     }
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
@@ -360,9 +424,13 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const empty = mode === 'git' ? (props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes') : 'No changed files yet'
   let hint1 = ''
   let hint2 = ''
-  if (mode === 'session') {
-    hint1 = viewing ? '↑/↓ line · Space or click = page' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
-    hint2 = viewing ? 'click top/bottom = page · v back' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
+  if (viewing) {
+    hint1 = '↑/↓ line · Space or click = page'
+    hint2 = 'v or q back to the list'
+  } else if (mode === 'session') {
+    const onFile = !explorer || (!!entries[sel] && !entries[sel]?.isDir && !entries[sel]?.special && entries[sel]?.name !== '..')
+    hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · v view · d diff' : TOOLS
+    hint2 = explorer ? (onFile ? '←/→ view · v view · @ path · o TC' : '←/→ view · o Total Commander') : n > 0 ? '←/→ Explorer / Changes · @ path · o TC' : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
@@ -370,8 +438,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     hint1 = 'i git init'
     hint2 = 'r refresh'
   } else if (rows.length > 0) {
-    hint1 = '↑/↓ select · Enter open · c commit'
-    hint2 = 's summary · r refresh · o Total Commander'
+    hint1 = '↑/↓ select · Enter open · v view · d diff'
+    hint2 = 'c commit · s summary · r refresh · @ path'
   } else {
     hint1 = 'r refresh'
     hint2 = ''
@@ -443,7 +511,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
                 )
               })
           : null}
-        {showSummary || explorer ? [] : rows.slice(top, top + visible).map((r, k) => {
+        {showSummary || explorer || viewing ? [] : rows.slice(top, top + visible).map((r, k) => {
           const i = top + k
           return (
             <Box key={r.path} flexDirection="column">
