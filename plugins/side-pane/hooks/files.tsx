@@ -103,7 +103,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const what = mode === 'git' ? '(git status)' : TOOLS
   const empty = mode === 'git' ? (props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes') : 'No changed files yet'
   // The last hint names the view that `g` switches to.
-  const hints = `↑/↓ select · Enter open · g ${mode === 'git' ? 'session' : 'git-status'}`
+  const hints = `↑/↓ select · Enter open · g ${mode === 'git' ? 'Session' : 'Git'}`
   const footer = (
     <Box flexDirection="column">
       <Text> </Text>
@@ -115,7 +115,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ) : (
         <Text color={DARK}>{clipEnd(empty, width)}</Text>
       )}
-      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? 'g session' : `${TOOLS} · g git-status`, width)}</Text>
+      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? 'g Session' : `${TOOLS} · g Git`, width)}</Text>
     </Box>
   )
 

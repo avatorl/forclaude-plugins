@@ -1,6 +1,6 @@
 {
   "name": "side-pane",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "A live side pane for Claude Code with three tabs: Audit (failed, blocked and asked-about tool calls), Changes (files Claude edited) and Agents (subagents and how long they ran).",
   "author": {
     "name": "avatorl",
