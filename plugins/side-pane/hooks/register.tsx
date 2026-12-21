@@ -869,6 +869,14 @@ export const register: Register = on => {
     removed: f.removed ?? 0,
   })
 
+  // When one of this plugin's list modules fails to load or to draw, say so in
+  // plain words (the engine otherwise draws the tab again without telling anyone).
+  on('ui.fault', async ($, e, next) => {
+    const f = e as unknown as { reason?: unknown; phase?: unknown }
+    $.ui.toast(`The side pane had a problem drawing a tab${typeof f.reason === 'string' ? `: ${f.reason}` : ''}. Details: ${String(f.phase ?? 'unknown')}.`)
+    return next(e)
+  })
+
   // Draw the Files tab: its Changes view (the files Claude wrote or edited) and its
   // Explorer view; the lists themselves are the client module files.tsx.
   on('ui.render', { component: 'Pane', requestId: FILES }, async ($, e) => {
