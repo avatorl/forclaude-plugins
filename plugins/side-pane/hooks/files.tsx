@@ -98,7 +98,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // Files tab: left and right switch between Changes and Explorer.
     if (mode === 'session' && k.key === 'left') return put({ sel: 0, top: 0, sub: 'changes' })
     if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'explorer' })
-    // Explorer: Backspace goes up a folder; `o` opens the selected item in Windows Explorer.
+    // Explorer: Backspace goes up a folder; `o` opens the selected folder in Total Commander.
     if (explorer && k.key === 'backspace' && props.explorerUp) {
       put({ sel: 0, top: 0 })
       return surface.post({ cdUp: true })
@@ -152,7 +152,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint2 = ''
   if (mode === 'session') {
     hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open' : TOOLS
-    hint2 = explorer ? '←/→ view · o show in Windows' : '←/→ Changes / Explorer'
+    hint2 = explorer ? '←/→ view · o Total Commander' : '←/→ Changes / Explorer'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''

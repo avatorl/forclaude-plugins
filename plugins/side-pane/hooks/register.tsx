@@ -783,8 +783,8 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
-    // `o` on an Explorer item: open it in Windows Explorer (a folder as a folder, a
-    // file by the same rule as the lists).
+    // `o` on an Explorer item: a folder opens in Total Commander (or Windows Explorer
+    // if that is not installed); a file by the same rule as the lists.
     if (fromList && typeof data?.openEntry === 'string') {
       const wanted = data.openEntry
       const root = await $.session.cwd().catch(() => '')
@@ -792,8 +792,18 @@ export const register: Register = on => {
       const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
       if (found) {
         const path = joinDir(here, found.name)
-        const args = found.kind === 'dir' || OPENABLE.test(path) ? [path] : [`/select,${path}`]
-        await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
+        // A folder opens in Total Commander (a new tab in the running window) when
+        // it is installed, else in Windows Explorer. `start` hands the program over
+        // and returns at once: waiting for Total Commander would hold this call
+        // until it closes, and the call's time limit would then end the program.
+        // TOTALCMD_PATH in the environment names another install location.
+        const tc = (await $.env.get('TOTALCMD_PATH')) || 'C:\\Program Files\\totalcmd\\TOTALCMD64.EXE'
+        if (found.kind === 'dir' && (await $.fs.exists(tc).catch(() => false))) {
+          await $.process.run(['cmd.exe', '/c', 'start', '', tc, '/O', '/T', `/L=${path}`]).catch(() => undefined)
+        } else {
+          const args = found.kind === 'dir' || OPENABLE.test(path) ? [path] : [`/select,${path}`]
+          await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
+        }
       }
       return {}
     }
