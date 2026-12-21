@@ -244,7 +244,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   }
 
   surface.onKey(k => {
-    // Viewer keys: scroll, or close with Esc, v, q, Enter, Backspace or ←.
+    // Viewer keys: scroll, or close with v, q (Esc is taken by Claude Code), Enter, Backspace or ←.
     if (viewing) {
       if (k.key === 'up') return vscroll(vtop - 1)
       if (k.key === 'down') return vscroll(vtop + 1)
@@ -319,7 +319,20 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // The list starts at row 0; each file is 3 rows: blank, path, name. The
   // footer is the last row.
   surface.onPointer(p => {
-    if (p.type !== 'down' || viewing) return
+    // Viewer: the mouse wheel scrolls three lines. The pane's pointer events are not
+    // documented for the wheel, so this accepts the likely spellings: a type with
+    // "wheel" or "scroll" in it, and a direction from the type, a delta or a button.
+    if (viewing) {
+      const q = p as any
+      const tag = `${q.type ?? ''} ${q.button ?? ''} ${q.direction ?? ''}`.toLowerCase()
+      if (!/wheel|scroll/.test(tag)) return
+      const delta = Number(q.deltaY ?? q.dy ?? q.delta ?? 0)
+      const up = /up/.test(tag) || delta < 0
+      const down = /down/.test(tag) || delta > 0
+      if (up !== down) vscroll(vtop + (down ? 3 : -3))
+      return
+    }
+    if (p.type !== 'down') return
     // The header row holds the two view names: left half Explorer, right half Changes.
     if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? -1 : 0, top: 0, sub: p.x < 12 ? 'explorer' : 'changes' })
     const y = p.y - HEADER
@@ -343,7 +356,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint2 = ''
   if (mode === 'session') {
     hint1 = viewing ? '↑/↓ PgUp/PgDn scroll' : explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
-    hint2 = viewing ? 'Esc or v back to the list' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
+    hint2 = viewing ? 'v or q back to the list' : explorer ? (/\.md$/i.test(entries[sel]?.name ?? '') && !entries[sel]?.isDir ? '←/→ view · v view .md · o TC' : '←/→ view · o Total Commander') : '←/→ Explorer / Changes'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
