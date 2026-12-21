@@ -62,14 +62,7 @@ The tab has two views, shown as buttons in its top row: `Changes` and `Explorer`
 
 **Changes.** Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. Only files changed with Claude's Write, Edit and NotebookEdit tools are listed (not files changed from the shell); the tab's footer says so. The newest change is on top, and the list keeps the last 200 files.
 
-**Explorer.** The files and folders at the top level of the session's folder (the folder shown at the top of Claude Code), folders first, then files, A to Z; folders end in `/`. Enter opens a folder in Windows Explorer, and a file by the rule below. It lists one folder only, so it does not go into subfolders, and it shows at most 500 items.
-
-### Git
-
-What `git status` reports in the session's folder: every uncommitted change, including ones made from the shell, in the same two-line layout, sorted by path. It is read when the tab first opens and again when you press `r`. If the folder is not a git repository, the tab says so and offers `i` to run `git init` there.
-
-- **`c` commit:** a small helper agent on haiku (listed on the Agents tab) reviews the changes, stages the files by name, leaves out anything that looks like a secret, writes the message and commits, without pushing. Your permission settings apply to it as to any agent, and the list is refreshed when it finishes.
-- **`s` summary:** a short summary of the uncommitted changes, written by haiku. The plugin reads the diff with git and sends it (cut to 40,000 characters) through the session's own model client, so there is no helper agent and no permission prompt. Files whose names look like secrets (environment-variable files, private keys, certificates and similar) are left out of what is sent, and the summary says how many were skipped. Press `s` again to go back to the list, or `r` for a new summary.
+**Explorer.** The files and folders of the session's folder (the folder shown at the top of Claude Code), folders first, then files, A to Z; folders end in `/`. Enter on a folder goes into it, and a `..` row (or Backspace) goes back up, never above the session's folder. Enter on a file opens it by the rule below, and `o` shows the selected item in Windows Explorer. One folder is listed at a time, at most 500 items.
 
 In the Files and Git tabs, Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened, and only documents, data, images and code types that Windows doesn't run (`.md`, `.txt`, `.json`, `.csv`, `.ts`, `.png`, `.pdf`, `.docx` and similar). Anything else, such as a program, a script (`.bat`, `.ps1`, `.js`, `.py`), a shortcut, a web page or a file with no extension, is shown selected in Explorer instead, so a file Claude wrote never runs from a key press.
 

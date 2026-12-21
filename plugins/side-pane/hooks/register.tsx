@@ -44,6 +44,14 @@ const COMMIT_PROMPT =
   'Then commit with one command of the form git commit -m "<short imperative message saying what changed>" ' +
   '-m "Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>". Do not push. ' +
   'Reply with the commit message, or the reason you did not commit.'
+// The Explorer view's current folder (absolute). Empty until first drawn, then it
+// is the session's folder; the person can go down into subfolders and back up, but
+// never above the session's folder.
+let explorerPath = ''
+const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
+const joinDir = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, '')}${/^[A-Za-z]:/.test(dir) ? '\\' : '/'}${name}`
+const parentDir = (dir: string) => dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')
+
 // True while that agent runs, so a second press of `c` does not start another.
 let commitRunning = false
 
@@ -675,7 +683,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // Both the Changes and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { open?: unknown; openEntry?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -757,15 +765,33 @@ export const register: Register = on => {
       }
       return {}
     }
-    // Enter on an Explorer item (top level of the session's folder). The name is
-    // matched against a fresh listing, so only a real item of that folder is opened:
-    // a folder opens in Windows Explorer, a file by the same rule as the lists.
+    // Explorer view: go into a folder, or up one level. The name is matched against
+    // a fresh listing of the current folder, so only a real subfolder is entered, and
+    // "up" never goes above the session's folder.
+    if (fromList && (typeof data?.cd === 'string' || data?.cdUp === true)) {
+      const root = await $.session.cwd().catch(() => '')
+      const here = explorerPath || root
+      if (root) {
+        if (data.cdUp === true) {
+          if (!sameDir(here, root)) explorerPath = parentDir(here)
+        } else {
+          const wanted = data.cd as string
+          const found = (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind === 'dir' && clean(en.name) === wanted)
+          if (found) explorerPath = joinDir(here, found.name)
+        }
+      }
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `o` on an Explorer item: open it in Windows Explorer (a folder as a folder, a
+    // file by the same rule as the lists).
     if (fromList && typeof data?.openEntry === 'string') {
       const wanted = data.openEntry
-      const dir = await $.session.cwd().catch(() => '')
-      const found = dir ? (await $.fs.list().catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
+      const root = await $.session.cwd().catch(() => '')
+      const here = explorerPath || root
+      const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
       if (found) {
-        const path = /^[A-Za-z]:/.test(dir) ? `${dir.replace(/[\\/]+$/, '')}\\${found.name}` : `${dir}/${found.name}`
+        const path = joinDir(here, found.name)
         const args = found.kind === 'dir' || OPENABLE.test(path) ? [path] : [`/select,${path}`]
         await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
       }
@@ -793,16 +819,22 @@ export const register: Register = on => {
     const { Client } = els
     const list = await read($, files)
     const rows = [...list].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(shapeRow)
-    // Explorer view: the top level of the session's folder, folders first.
-    const explorerDir = await $.session.cwd().catch(() => '')
-    const listed: any[] = explorerDir ? await $.fs.list().catch(() => []) : []
+    // Explorer view: the current folder (the session's folder to start), folders
+    // first. A ".." row goes up when the person is inside a subfolder.
+    const root = await $.session.cwd().catch(() => '')
+    // A folder outside the session's folder (it changed with /cd) is dropped.
+    if (!explorerPath || !root || !explorerPath.toLowerCase().startsWith(root.replace(/[\\/]+$/, '').toLowerCase())) explorerPath = root
+    const listed: any[] = explorerPath ? await $.fs.list(explorerPath).catch(() => []) : []
     const explorer = listed
       .map(en => ({ name: clean(en.name), isDir: en.kind === 'dir' }))
       .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
       .slice(0, 500)
+    const canGoUp = !!root && !sameDir(explorerPath, root)
+    if (canGoUp) explorer.unshift({ name: '..', isDir: true })
+    const explorerDir = explorerPath
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), explorerUp: canGoUp, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })

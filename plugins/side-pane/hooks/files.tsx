@@ -16,7 +16,7 @@ type Row = {
 // `gitNote` says why it is empty when git could not answer.
 // One item of the Explorer view: a file or folder at the top of the session's folder.
 type Entry = { name: string; isDir: boolean }
-type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
+type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
 type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer' }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
@@ -98,6 +98,15 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // Files tab: left and right switch between Changes and Explorer.
     if (mode === 'session' && k.key === 'left') return put({ sel: 0, top: 0, sub: 'changes' })
     if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'explorer' })
+    // Explorer: Backspace goes up a folder; `o` opens the selected item in Windows Explorer.
+    if (explorer && k.key === 'backspace' && props.explorerUp) {
+      put({ sel: 0, top: 0 })
+      return surface.post({ cdUp: true })
+    }
+    if (explorer && k.key === 'o') {
+      const entry = entries[sel]
+      return entry && entry.name !== '..' ? surface.post({ openEntry: entry.name }) : undefined
+    }
     if (n === 0) return
     if (k.key === 'up') move(sel - 1)
     else if (k.key === 'down') move(sel + 1)
@@ -107,8 +116,15 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     else if (k.key === 'end') move(n - 1)
     else if (k.key === 'return') {
       if (explorer) {
+        // Enter goes into a folder (".." goes up) or opens a file.
         const entry = entries[sel]
-        if (entry) surface.post({ openEntry: entry.name })
+        if (entry?.name === '..' && entry.isDir) {
+          put({ sel: 0, top: 0 })
+          surface.post({ cdUp: true })
+        } else if (entry?.isDir) {
+          put({ sel: 0, top: 0 })
+          surface.post({ cd: entry.name })
+        } else if (entry) surface.post({ openEntry: entry.name })
       } else {
         const row = rows[sel]
         if (row) surface.post({ open: row.path })
@@ -135,8 +151,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint1 = ''
   let hint2 = ''
   if (mode === 'session') {
-    hint1 = n > 0 ? '↑/↓ select · Enter open' : explorer ? '' : TOOLS
-    hint2 = '←/→ Changes / Explorer'
+    hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open' : TOOLS
+    hint2 = explorer ? '←/→ view · o show in Windows' : '←/→ Changes / Explorer'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
