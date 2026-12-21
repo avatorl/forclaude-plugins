@@ -5,7 +5,7 @@
 It does not open by itself: type `/side-pane` (or ask Claude to open it) when you want it. Once open, it updates as Claude works. It has four tabs:
 
 - **Audit** (shown first): the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
-- **Changes**: every file Claude has written or edited, with the lines added and removed.
+- **Files**: two views, switched with buttons at the top. **Changes** lists every file Claude has written or edited, with the lines added and removed; **Explorer** lists the files and folders at the top level of the session's folder.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 
@@ -56,9 +56,13 @@ The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session
 
 The footer's last line suggests `/guard-log-review`, a personal skill that explains blocked calls. It is not part of this plugin, so ignore it if you don't have it.
 
-### Changes
+### Files
 
-Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. Only files changed with Claude's Write, Edit and NotebookEdit tools are listed (not files changed from the shell); the tab's footer says so. The newest change is on top, and the list keeps the last 200 files.
+The tab has two views, shown as buttons in its top row: `Changes` and `Explorer`. Click one, or press ←/→, to switch.
+
+**Changes.** Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. Only files changed with Claude's Write, Edit and NotebookEdit tools are listed (not files changed from the shell); the tab's footer says so. The newest change is on top, and the list keeps the last 200 files.
+
+**Explorer.** The files and folders at the top level of the session's folder (the folder shown at the top of Claude Code), folders first, then files, A to Z; folders end in `/`. Enter opens a folder in Windows Explorer, and a file by the rule below. It lists one folder only, so it does not go into subfolders, and it shows at most 500 items.
 
 ### Git
 
@@ -67,7 +71,7 @@ What `git status` reports in the session's folder: every uncommitted change, inc
 - **`c` commit:** a small helper agent on haiku (listed on the Agents tab) reviews the changes, stages the files by name, leaves out anything that looks like a secret, writes the message and commits, without pushing. Your permission settings apply to it as to any agent, and the list is refreshed when it finishes.
 - **`s` summary:** a short summary of the uncommitted changes, written by haiku. The plugin reads the diff with git and sends it (cut to 40,000 characters) through the session's own model client, so there is no helper agent and no permission prompt. Files whose names look like secrets (environment-variable files, private keys, certificates and similar) are left out of what is sent, and the summary says how many were skipped. Press `s` again to go back to the list, or `r` for a new summary.
 
-In the Changes and Git tabs, Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened, and only documents, data, images and code types that Windows doesn't run (`.md`, `.txt`, `.json`, `.csv`, `.ts`, `.png`, `.pdf`, `.docx` and similar). Anything else, such as a program, a script (`.bat`, `.ps1`, `.js`, `.py`), a shortcut, a web page or a file with no extension, is shown selected in Explorer instead, so a file Claude wrote never runs from a key press.
+In the Files and Git tabs, Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened, and only documents, data, images and code types that Windows doesn't run (`.md`, `.txt`, `.json`, `.csv`, `.ts`, `.png`, `.pdf`, `.docx` and similar). Anything else, such as a program, a script (`.bat`, `.ps1`, `.js`, `.py`), a shortcut, a web page or a file with no extension, is shown selected in Explorer instead, so a file Claude wrote never runs from a key press.
 
 Only changes made through Claude's Write, Edit and NotebookEdit tools are tracked. Shell commands such as `mv`, `rm` or `sed -i` are not.
 

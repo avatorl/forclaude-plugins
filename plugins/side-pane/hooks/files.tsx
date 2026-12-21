@@ -1,6 +1,7 @@
-// Changes and Git tabs: the client module that draws a list of files. The Changes
-// tab (mode 'session') lists the files Claude wrote or edited; the Git tab (mode
-// 'git') lists what `git status` reports. register.tsx passes the rows and the mode.
+// Files and Git tabs: the client module that draws a list of files. The Files tab
+// (mode 'session') has two views, Changes (the files Claude wrote or edited) and
+// Explorer (the top level of the session's folder); the Git tab (mode 'git') lists
+// what `git status` reports. register.tsx passes the rows and the mode.
 import type { ClientModule } from 'claude-code'
 
 type Row = {
@@ -13,8 +14,10 @@ type Row = {
 }
 // `git` is the list from git status, or null until the person first asks for it;
 // `gitNote` says why it is empty when git could not answer.
-type Props = { mode?: 'session' | 'git'; rows: Row[]; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
-type State = { sel: number; top?: number; summary?: boolean }
+// One item of the Explorer view: a file or folder at the top of the session's folder.
+type Entry = { name: string; isDir: boolean }
+type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
+type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer' }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
@@ -46,6 +49,16 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // (session), or what git reports as changed (git).
   const mode = props.mode ?? 'session'
   const rows = mode === 'git' ? (props.git ?? []) : props.rows
+  // The Files tab's two views (buttons in a header row): Changes or Explorer.
+  const explorer = mode === 'session' && surface.state?.sub === 'explorer'
+  const entries = explorer ? (props.explorer ?? []) : []
+  // Number of items in the list now showing, and how many screen rows each takes.
+  const n = explorer ? entries.length : rows.length
+  const per = explorer ? 1 : PER
+  const HEADER = mode === 'session' ? 1 : 0
+  // Keeps the other parts of the state when one part changes.
+  const put = (o: Partial<State>) =>
+    surface.setState({ sel: 0, top: 0, summary: surface.state?.summary, sub: surface.state?.sub, ...o })
   // The summary view (Git only) replaces the list with a short written summary.
   const showSummary = mode === 'git' && surface.state?.summary === true
   // Usable columns: the narrower of the region and the pane body (hooks pass it
@@ -53,25 +66,25 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // full line never reaches the edge and wraps.
   const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
-  const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, rows.length - 1))
-  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4) / PER)) : rows.length
-  const maxTop = Math.max(0, rows.length - visible)
+  const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, n - 1))
+  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / per)) : n
+  const maxTop = Math.max(0, n - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
   if (sel < top) top = sel
   if (sel >= top + visible) top = sel - visible + 1
-  const move = (n: number) => {
-    const s = Math.max(0, Math.min(rows.length - 1, n))
+  const move = (target: number) => {
+    const s = Math.max(0, Math.min(n - 1, target))
     let t = top
     if (s < t) t = s
     if (s >= t + visible) t = s - visible + 1
-    surface.setState({ sel: s, top: t })
+    put({ sel: s, top: t })
   }
 
   surface.onKey(k => {
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
-      if (showSummary) return surface.setState({ sel, top, summary: false })
-      surface.setState({ sel, top, summary: true })
+      if (showSummary) return put({ sel, top, summary: false })
+      put({ sel, top, summary: true })
       return surface.post({ summary: true })
     }
     // In the summary view `r` asks for a new summary; nothing else applies.
@@ -82,16 +95,24 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (k.key === 'c' && mode === 'git' && rows.length > 0) return surface.post({ commit: true })
     // `i`: create a repository, offered only when git said there is none here.
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
-    if (rows.length === 0) return
+    // Files tab: left and right switch between Changes and Explorer.
+    if (mode === 'session' && k.key === 'left') return put({ sel: 0, top: 0, sub: 'changes' })
+    if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'explorer' })
+    if (n === 0) return
     if (k.key === 'up') move(sel - 1)
     else if (k.key === 'down') move(sel + 1)
     else if (k.key === 'pageup') move(sel - visible)
     else if (k.key === 'pagedown') move(sel + visible)
     else if (k.key === 'home') move(0)
-    else if (k.key === 'end') move(rows.length - 1)
+    else if (k.key === 'end') move(n - 1)
     else if (k.key === 'return') {
-      const row = rows[sel]
-      if (row) surface.post({ open: row.path })
+      if (explorer) {
+        const entry = entries[sel]
+        if (entry) surface.post({ openEntry: entry.name })
+      } else {
+        const row = rows[sel]
+        if (row) surface.post({ open: row.path })
+      }
     }
   })
 
@@ -99,8 +120,11 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // footer is the last row.
   surface.onPointer(p => {
     if (p.type !== 'down') return
-    const i = top + Math.floor(p.y / PER)
-    if (p.y >= 0 && p.y < visible * PER && i < rows.length) surface.setState({ sel: i, top })
+    // The header row holds the two view names: left half Changes, right half Explorer.
+    if (HEADER > 0 && p.y < HEADER) return put({ sel: 0, top: 0, sub: p.x < 12 ? 'changes' : 'explorer' })
+    const y = p.y - HEADER
+    const i = top + Math.floor(y / per)
+    if (y >= 0 && y < visible * per && i < n) put({ sel: i, top })
   })
 
   // Footer, four rows: a blank spacer, the count (or why the list is empty), and
@@ -111,8 +135,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint1 = ''
   let hint2 = ''
   if (mode === 'session') {
-    hint1 = rows.length > 0 ? '↑/↓ select · Enter open' : TOOLS
-    hint2 = ''
+    hint1 = n > 0 ? '↑/↓ select · Enter open' : explorer ? '' : TOOLS
+    hint2 = '←/→ Changes / Explorer'
   } else if (showSummary) {
     hint1 = 's list · r redo'
     hint2 = ''
@@ -131,6 +155,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       <Text> </Text>
       {showSummary ? (
         <Text color={DARK}>{clipEnd('Summary of uncommitted changes (haiku)', width)}</Text>
+      ) : explorer ? (
+        <Text color={DARK}>{clipStart(`${entries.length} items · ${props.explorerDir ?? ''}`, width)}</Text>
       ) : rows.length > 0 ? (
         <Text>
           <Text color={LIGHT}>{`${rows.length} `}</Text>
@@ -144,8 +170,20 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     </Box>
   )
 
+  // Files tab header: the two views as buttons, the one showing in brackets. A
+  // click on the left half picks Changes, on the right half Explorer.
+  const header =
+    mode === 'session' ? (
+      <Text>
+        <Text bold={!explorer} color={!explorer ? 'white' : DARK}>{!explorer ? '[Changes]' : ' Changes '}</Text>
+        <Text> </Text>
+        <Text bold={explorer} color={explorer ? 'white' : DARK}>{explorer ? '[Explorer]' : ' Explorer '}</Text>
+      </Text>
+    ) : null
+
   return (
     <Box flexDirection="column" height="100%">
+      {header}
       <Box flexDirection="column" flexGrow={1}>
         {showSummary ? (
           <Box flexDirection="column">
@@ -153,7 +191,22 @@ const Files: ClientModule<Props, State> = (props, surface) => {
             <Text wrap="wrap">{props.summaryBusy ? 'Summarising the changes…' : props.summary || 'No summary yet. Press r to try again.'}</Text>
           </Box>
         ) : null}
-        {showSummary ? [] : rows.slice(top, top + visible).map((r, k) => {
+        {explorer
+          ? entries.length === 0
+            ? <Text color={DARK}>This folder is empty.</Text>
+            : entries.slice(top, top + visible).map((en, k) => {
+                const i = top + k
+                // Folders are light blue with a trailing slash; markdown files keep their blue.
+                const color = en.isDir ? '#6cb6ff' : nameColor(en.name, i === sel)
+                return (
+                  <Box key={en.name} flexDirection="row">
+                    <Text bold={i === sel}>{i === sel ? '> ' : '  '}</Text>
+                    <Text bold={i === sel} color={color}>{clipEnd(en.isDir ? `${en.name}/` : en.name, width - 2)}</Text>
+                  </Box>
+                )
+              })
+          : null}
+        {showSummary || explorer ? [] : rows.slice(top, top + visible).map((r, k) => {
           const i = top + k
           return (
             <Box key={r.path} flexDirection="column">

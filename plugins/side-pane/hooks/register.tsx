@@ -8,11 +8,11 @@ import type { AgentRun, ChangedFile } from '../types'
 
 // Tab ids (also the pane ids), in the order the tabs appear, and the background.
 const AUDIT = 'audit'
-const CHANGES = 'changes'
+const FILES = 'files'
 const GIT = 'git'
 const AGENTS = 'agents'
-// Tab order: Audit, Changes, Git, Agents.
-const TABS = [AUDIT, CHANGES, GIT, AGENTS]
+// Tab order: Audit, Files, Git, Agents.
+const TABS = [AUDIT, FILES, GIT, AGENTS]
 const BG = '#000000'
 
 // Persisted lists behind the Changes and Agents tabs.
@@ -152,7 +152,7 @@ type CanOpen = {
 // so it is the tab that shows. Focus is only a request: it is refused while the
 // prompt holds text, in which case the tab that shows is whichever the surface
 // picks.
-const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [CHANGES]: 'Changes', [GIT]: 'Git', [AGENTS]: 'Agents' }
+const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [FILES]: 'Files', [GIT]: 'Git', [AGENTS]: 'Agents' }
 
 type CanClose = { ui: { close: (a: { id: string }) => Promise<void> } }
 
@@ -180,10 +180,10 @@ const closePanes = async ($: CanOpen & { ui: { close: (a: { id: string }) => Pro
 // True when a request (a command argument, or the skill's) asks to close.
 const wantsClose = (text: string) => /\bclose\b/i.test(text)
 
-// Which tab a request names ("audit", "Changes tab", "git", "agents"); Audit when none.
+// Which tab a request names ("audit", "Files tab", "git", "agents"); Audit when none.
 const tabFor = (text: string): string => {
   const t = text.toLowerCase()
-  if (/\bchanges?\b/.test(t)) return CHANGES
+  if (/\b(files?|changes?|explorer)\b/.test(t)) return FILES
   if (/\bgit\b/.test(t)) return GIT
   if (/\bagents?\b/.test(t)) return AGENTS
   return AUDIT
@@ -256,7 +256,7 @@ const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
   return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
 }
 
-// The Changes tab's Git view: what `git status` reports in the session's folder.
+// The Git tab: what `git status` reports in the session's folder.
 // It is read only when the person switches to that view (the Files client posts
 // { git: true }), never on a timer. null = not asked yet.
 type GitRow = { path: string; kind: 'new' | 'edited'; added: number; removed: number }
@@ -390,7 +390,7 @@ export const register: Register = on => {
   // At session start: register /side-pane and start the timer. The pane is NOT
   // opened here; it opens only when the user runs /side-pane or asks Claude to.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|changes|git|agents|close]' })
+    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|files|git|agents|close]' })
 
     // One timer, every 5 s, that works only for the tab being shown:
     // - Audit (every other tick, so every 10 s): the log is written by other
@@ -479,7 +479,7 @@ export const register: Register = on => {
   // The side-pane skill: when Claude calls it, the pane is opened or closed here,
   // on the Skill tool call itself. A hook on the skill's text would not run when
   // Claude Code finds the skill already loaded and skips expanding it again.
-  // `args` is the tab asked for (audit, changes, git, agents) or `close`.
+  // `args` is the tab asked for (audit, files, git, agents) or `close`.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const call = e as unknown as { skill?: unknown; args?: unknown }
     if (typeof call.skill === 'string' && /^(side-pane:)?side-pane$/.test(call.skill)) {
@@ -675,7 +675,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // Both the Changes and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { open?: unknown; openEntry?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -748,9 +748,25 @@ export const register: Register = on => {
     }
     if (fromList && typeof data?.open === 'string') {
       const path = data.open
-      const known = (await read($, files)).some(f => f.path === path)
+      // Only a path that one of the lists shows is acted on: Claude's changed files
+      // (Files tab) or the git list (Git tab).
+      const known = (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
       if (known) {
         const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
+        await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
+      }
+      return {}
+    }
+    // Enter on an Explorer item (top level of the session's folder). The name is
+    // matched against a fresh listing, so only a real item of that folder is opened:
+    // a folder opens in Windows Explorer, a file by the same rule as the lists.
+    if (fromList && typeof data?.openEntry === 'string') {
+      const wanted = data.openEntry
+      const dir = await $.session.cwd().catch(() => '')
+      const found = dir ? (await $.fs.list().catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
+      if (found) {
+        const path = /^[A-Za-z]:/.test(dir) ? `${dir.replace(/[\\/]+$/, '')}\\${found.name}` : `${dir}/${found.name}`
+        const args = found.kind === 'dir' || OPENABLE.test(path) ? [path] : [`/select,${path}`]
         await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
       }
       return {}
@@ -768,18 +784,25 @@ export const register: Register = on => {
     removed: f.removed ?? 0,
   })
 
-  // Draw the Changes tab: the files Claude wrote or edited; the list itself is the
-  // client module files.tsx.
-  on('ui.render', { component: 'Pane', requestId: CHANGES }, async ($, e) => {
+  // Draw the Files tab: its Changes view (the files Claude wrote or edited) and its
+  // Explorer view; the lists themselves are the client module files.tsx.
+  on('ui.render', { component: 'Pane', requestId: FILES }, async ($, e) => {
     const els = $.ui.resolve(e)
     const { Box, Text } = els
     if (!('Client' in els)) return <Text dimColor>The changed-files list needs the terminal or desktop app.</Text>
     const { Client } = els
     const list = await read($, files)
     const rows = [...list].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(shapeRow)
+    // Explorer view: the top level of the session's folder, folders first.
+    const explorerDir = await $.session.cwd().catch(() => '')
+    const listed: any[] = explorerDir ? await $.fs.list().catch(() => []) : []
+    const explorer = listed
+      .map(en => ({ name: clean(en.name), isDir: en.kind === 'dir' }))
+      .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+      .slice(0, 500)
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })

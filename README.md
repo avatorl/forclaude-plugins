@@ -102,7 +102,7 @@ Nothing leaves your computer. The plugin has no network access and sends no tele
 It opens when you type `/side-pane` (or ask Claude) and updates as Claude works, with four tabs:
 
 - **Audit**: the tool calls that failed, were blocked, or made the guard ask you first, as logged by [guard-and-audit](#guard-and-audit). Click a checkbox, or press `d`, `f` or `a`, to choose which of those you see.
-- **Changes**: every file Claude has written or edited, with the lines added and removed. Press Enter to open one.
+- **Files**: the files Claude has written or edited (with the lines added and removed), and an Explorer view of the session folder, switched with buttons. Press Enter to open one.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
 - **Agents**: every subagent Claude launched, whether it's still running, and how long it took.
 
