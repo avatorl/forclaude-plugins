@@ -53,16 +53,17 @@ const joinDir = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, '')}${/
 const parentDir = (dir: string) => dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')
 
 // Opens a folder in Total Commander (a new tab in the running window) when it is
-// installed, else in Windows Explorer. `start` hands the program over and returns
+// installed, else in Windows Explorer. Given a file's path (isFile), it opens the
+// file's folder with the cursor on that file. `start` hands the program over and returns
 // at once: waiting for Total Commander would hold the call until it closes, and the
 // call's time limit would then end the program. TOTALCMD_PATH in the environment
 // names another install location.
-const openFolder = async ($: any, path: string): Promise<void> => {
+const openFolder = async ($: any, path: string, isFile = false): Promise<void> => {
   const tc = (await $.env.get('TOTALCMD_PATH')) || 'C:\\Program Files\\totalcmd\\TOTALCMD64.EXE'
   if (await $.fs.exists(tc).catch(() => false)) {
     await $.process.run(['cmd.exe', '/c', 'start', '', tc, '/O', '/T', `/L=${path}`]).catch(() => undefined)
   } else {
-    await $.process.run(['explorer.exe', path]).catch(() => undefined)
+    await $.process.run(['explorer.exe', ...(isFile ? [`/select,${path}`] : [path])]).catch(() => undefined)
   }
 }
 
@@ -697,7 +698,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // Both the Changes and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -797,6 +798,14 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
+    // `o` on a file of the Changes or Git list: show it in Total Commander. Only a
+    // path that one of the lists shows is acted on.
+    if (fromList && typeof data?.focusPath === 'string') {
+      const path = data.focusPath
+      const known = (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
+      if (known) await openFolder($, path, true)
+      return {}
+    }
     // The top row of the Explorer view: open the folder being shown in Total Commander.
     if (fromList && data?.openCurrent === true) {
       const root = await $.session.cwd().catch(() => '')
@@ -815,6 +824,9 @@ export const register: Register = on => {
         const path = joinDir(here, found.name)
         if (found.kind === 'dir') {
           await openFolder($, path)
+        } else if (data.focus === true) {
+          // `o` on a file: its folder in Total Commander, cursor on the file.
+          await openFolder($, path, true)
         } else {
           const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
           await $.process.run(['explorer.exe', ...args]).catch(() => undefined)

@@ -106,7 +106,12 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (explorer && k.key === 'o') {
       const entry = entries[sel]
       if (entry?.special === 'tc') return surface.post({ openCurrent: true })
-      return entry && entry.name !== '..' ? surface.post({ openEntry: entry.name }) : undefined
+      return entry && entry.name !== '..' ? surface.post({ openEntry: entry.name, focus: true }) : undefined
+    }
+    // `o` in the Changes and Git lists: show the selected file in Total Commander.
+    if (!explorer && k.key === 'o') {
+      const row = rows[sel]
+      return row ? surface.post({ focusPath: row.path }) : undefined
     }
     if (n === 0) return
     if (k.key === 'up') move(sel - 1)
@@ -154,7 +159,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint1 = ''
   let hint2 = ''
   if (mode === 'session') {
-    hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open' : TOOLS
+    hint1 = explorer ? '↑/↓ select · Enter open · Backspace up' : n > 0 ? '↑/↓ select · Enter open · o Total Commander' : TOOLS
     hint2 = explorer ? '←/→ view · o Total Commander' : '←/→ Changes / Explorer'
   } else if (showSummary) {
     hint1 = 's list · r redo'
@@ -164,7 +169,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     hint2 = 'r refresh'
   } else if (rows.length > 0) {
     hint1 = '↑/↓ select · Enter open · c commit'
-    hint2 = 's summary · r refresh'
+    hint2 = 's summary · r refresh · o Total Commander'
   } else {
     hint1 = 'r refresh'
     hint2 = ''
