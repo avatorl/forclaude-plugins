@@ -3,7 +3,7 @@
 #  lock, and secret redaction.
 #  Run, from the plugin's folder: python -I -S tests/test_hooklib.py      (uses a temp folder; touches no real log)
 # =====================================================================================================================
-import datetime, os, shutil, sys, tempfile, time
+import datetime, io, os, shutil, sys, tempfile, time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "scripts"))
 import hooklib  # noqa: E402
@@ -81,6 +81,29 @@ check("released lock: writing works again", True)
 r = hooklib.redact("curl -H 'Authorization: " + "Bearer abc123def' https://u:" + "hunter22@host/x pass" + "word=s3cret99 AKIA" + "Q7" * 8)
 check("redaction hides bearer, URL password, password= and AWS key",
       all(s not in r for s in ("abc123def", "hunter22", "s3cret99", "AKIA")) and "https://u:" in r)
+
+r = hooklib.redact("aws_secret_access_key=" + "wJalrXUtnFEMI glpat-" + "a1" * 12 + " ASIA" + "Q7" * 8 + " max_tokens=4096")
+check("redaction hides AWS secret and temporary keys and GitLab tokens",
+      all(s not in r for s in ("wJalr", "a1a1", "ASIA")) and "max_tokens" in r)
+
+
+class FakeInput:
+    """Stands in for standard input, holding the given bytes."""
+    def __init__(self, data):
+        self.buffer = io.BytesIO(data)
+
+
+real_stdin = sys.stdin
+sys.stdin = FakeInput('{"cwd": "D:/\u041f\u0440"}'.encode("utf-8"))
+check("hook input is read as UTF-8", hooklib.read_hook_input() == {"cwd": "D:/\u041f\u0440"})
+sys.stdin = FakeInput(b"[]")
+try:
+    hooklib.read_hook_input()
+    rejected = False
+except ValueError:
+    rejected = True
+check("hook input that isn't an object is rejected", rejected)
+sys.stdin = real_stdin
 
 for folder in (first_dir, d):
     shutil.rmtree(folder, ignore_errors=True)

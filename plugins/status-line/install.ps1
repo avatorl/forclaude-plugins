@@ -67,8 +67,11 @@ if (Test-Path -LiteralPath $settingsPath) {
     if (-not [string]::IsNullOrWhiteSpace($raw)) {
         # -DateKind String keeps date-like strings exactly as written (by default
         # PowerShell would turn them into dates and write them back reformatted).
+        # PowerShell before 7.5 does not have it and would report the file as unreadable.
+        $options = @{ ErrorAction = 'Stop' }
+        if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $options.DateKind = 'String' }
         try {
-            $settings = $raw | ConvertFrom-Json -DateKind String -ErrorAction Stop
+            $settings = $raw | ConvertFrom-Json @options
             if ($settings -isnot [System.Management.Automation.PSCustomObject]) { throw 'settings.json is not a JSON object' }
         } catch {
             Write-Output "Could not parse $settingsPath, so it was not changed. Add this to it yourself:"
@@ -86,6 +89,7 @@ if ($existing -and $existing.Value.type -eq 'command' -and $previousCommand -eq 
 }
 
 if (Test-Path -LiteralPath $settingsPath) {
+    # WARNING: the settings file is replaced below. This copy is what you restore if something is wrong with it.
     $backupPath = "$settingsPath.bak-$((Get-Date).ToString('yyyyMMdd-HHmmss'))"
     Copy-Item -LiteralPath $settingsPath -Destination $backupPath
 }

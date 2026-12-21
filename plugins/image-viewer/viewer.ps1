@@ -56,6 +56,7 @@ $imageExts  = @('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.tif', '.tiff
 $hintsOffPath = Join-Path $ConfigDir 'hints.off'   # option: hide the key-hint rows of the footer
 $stateFull  = [IO.Path]::GetFullPath($StateDir).TrimEnd('\') + '\'
 
+# True when the user switched the footer's key hints off.
 function Test-HintsOff { return (Test-Path -LiteralPath $hintsOffPath) }
 
 # Title shown on the pane's top row: "Image viewer v<version>" (version from plugin.json).
@@ -75,6 +76,7 @@ function Get-Printable([string]$text) {
 }
 
 function Write-Heartbeat {
+  # Tells show_image.py that this pane is still running.
   try { [IO.File]::WriteAllText($heartbeat, [DateTime]::UtcNow.ToString('o')) } catch {}
 }
 
@@ -112,6 +114,7 @@ function Write-Selection {
 }
 
 function Write-Geometry {
+  # Tells show_image.py how wide the pane is, so it can shrink images to fit.
   try { [IO.File]::WriteAllText($geometry, "$([Console]::WindowWidth) $cellW") } catch {}
 }
 
@@ -184,6 +187,7 @@ public static class ShowImageWin32 {
 } catch { $wtPid = 0 }
 
 function Restore-TerminalFocus {
+  # Makes the terminal the active window again after an image opened in another program.
   if (-not $wtPid -or (Test-Path -LiteralPath (Join-Path $ConfigDir 'focusback.off'))) { return }
   try {
     $h = (Get-Process -Id $wtPid -ErrorAction Stop).MainWindowHandle
@@ -198,6 +202,7 @@ function Restore-TerminalFocus {
 }
 
 function Open-Item([int]$index) {
+  # Enter or 1-9: opens an image full size in the default image viewer.
   # A negative index would wrap around to the end of the list in PowerShell: refuse it.
   if ($index -lt 0 -or $index -ge $script:items.Count) { return }
   $src = [string]$script:items[$index].src
@@ -264,7 +269,7 @@ function Get-LastShown([int]$from) {
 }
 
 function Draw {
-  # Images from $top down, as many as fit above the four footer lines (at least one).
+  # Images from $top down, as many as fit above the footer (at least one).
   # The selected image ($sel) is always kept in view; its caption is marked with ">".
   $list = $script:items
   $n = $list.Count
@@ -384,7 +389,12 @@ try {
     # Keys. The mouse wheel arrives as Up/Down (mode 1007). Ctrl+C ends the script.
     # Several keys can arrive in one tick (fast wheel, held key): the selection is clamped
     # before each one, so Enter or Del never act on an index outside the list.
-    while ([Console]::KeyAvailable) {
+    # The pane is drawn again only if the selection moved, so a key that does nothing does not
+    # make the images flicker. After Del the loop ends: the remaining keys wait until the
+    # shortened list is loaded, or a quick second Del would aim at the image already removed.
+    $selBefore = $sel
+    $reload = $false
+    while (-not $reload -and [Console]::KeyAvailable) {
       $k = [Console]::ReadKey($true)
       Limit-Selection
       switch ($k.Key) {
@@ -396,7 +406,7 @@ try {
         'Home'      { $sel = 0 }
         'End'       { $sel = $items.Count - 1 }
         'Enter'     { Open-Item $sel }
-        'Delete'    { Remove-Selected }
+        'Delete'    { Remove-Selected; $reload = $true }
         default {
           $c = [string]$k.KeyChar
           if ($c -eq 'b') { $sel -= 3 }
@@ -404,8 +414,8 @@ try {
         }
       }
       Limit-Selection
-      $dirty = $true
     }
+    if ($sel -ne $selBefore) { $dirty = $true }
 
     # Pane resized: redraw, and tell show_image.py the new width.
     $sizeNow = "$([Console]::WindowWidth)x$([Console]::WindowHeight)"

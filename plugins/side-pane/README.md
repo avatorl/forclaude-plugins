@@ -9,7 +9,7 @@ It does not open by itself: type `/side-pane` (or ask Claude to open it) when yo
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 
-The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service.
+The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service. The summary leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
 
 ## What you need
 
@@ -54,7 +54,7 @@ The footer has a checkbox per status. Click one, or press `d`, `f` or `a`, to sh
 
 The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session id>.log` (and last month's folder, for a session that crosses into a new month), at most the last 256 KB of it, and shows up to 100 entries per status. Other sessions' logs are never opened. A log in the older one-file-per-month layout (`YYYY-MM.log`) is not read. It covers the tools your hooks log (Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit). While the tab is showing, it checks the log every 10 seconds and redraws when the log has grown. It does nothing while another tab is showing or the pane is closed.
 
-The footer's last line suggests `/guard-log-review`, a personal skill that explains blocked calls. It is not part of this plugin, so ignore it if you don't have it.
+The footer's last line suggests `/guard-log-review`, a skill that explains blocked calls. It comes with the [guard-and-audit](../guard-and-audit) plugin.
 
 ### Keyboard
 
@@ -64,11 +64,11 @@ Press `Ctrl+X` then `Tab` to move the keyboard from the prompt to the pane; `Esc
 
 The tab has two views, shown as buttons in its top row: `Explorer` (the default) and `Changes`. Click one, or press ←/→, to switch.
 
-**Explorer.** The files and folders of the session's folder (the folder shown at the top of Claude Code), folders first, then files, A to Z; folders end in `/`. Enter (or a double click) on a folder goes into it, and a `..` row (or Backspace) goes back up, never above the session's folder. Enter on a file opens it by the rule below, and `o` opens the selected folder in Total Commander (a new tab in the running window; the default install path is `C:\Program Files\totalcmd\TOTALCMD64.EXE`, or set `TOTALCMD_PATH` to another). If Total Commander is not found, or the item is a file, `o` uses Windows Explorer. The first row, `▶ Open session folder in Total Commander`, opens the session's own folder, wherever you have browsed to. When the tab first opens, that row is selected. After you go into a folder, `..` is selected, so Enter goes straight back up; after you go up, the folder you just left is selected. The session-folder row is never selected for you after that. One folder is listed at a time, at most 500 items.
+**Explorer.** The files and folders of the session's folder (the folder shown at the top of Claude Code), folders first, then files, A to Z; folders end in `/`. Enter (or a double click) on a folder goes into it, and a `..` row (or Backspace) goes back up, never above the session's folder. Enter on a file opens it by the rule below, and `o` opens the selected folder in Total Commander (a new tab in the running window; the default install path is `C:\Program Files\totalcmd\TOTALCMD64.EXE`, or set `TOTALCMD_PATH` to another). On a file, `o` opens its folder with the cursor on that file. If Total Commander is not found, or the path has a character that could be misread as a command (such as `&` or `%`), `o` uses Windows Explorer. The first row, `▶ Open session folder in Total Commander`, opens the session's own folder, wherever you have browsed to. When the tab first opens, that row is selected. After you go into a folder, `..` is selected, so Enter goes straight back up; after you go up, the folder you just left is selected. The session-folder row is never selected for you after that. One folder is listed at a time, at most 500 items.
 
 **Viewing files, diffs and paths.** These keys work on a file in the Explorer, and on a row of the Changes view or the Git tab:
 
-- `v` shows the file's content in place of the list. Markdown is formatted (headings, lists, quotes, code, tables, bold, italic, links); any other text file is shown with line numbers and light color (comments, strings, numbers, keywords). A file with binary content is refused, and files over 200,000 characters are cut.
+- `v` shows the file's content in place of the list. Markdown is formatted (headings, lists, quotes, code, tables, bold, italic, links); any other text file is shown with line numbers and light color (comments, strings, numbers, keywords). A file with binary content is refused, and files over 200,000 bytes are cut.
 - `d` (Changes and Git rows) shows the file's uncommitted changes as a colored diff against the last commit (green added, red removed). A file git does not track yet is shown whole, as added.
 - `@` copies `@path/from/the/session/folder` to the clipboard, so you can paste it into the prompt with Ctrl+V. Claude Code offers no way for a plugin to type into the prompt box, so the clipboard is used.
 
@@ -90,11 +90,11 @@ Each subagent launched through the Agent tool is listed with its type, descripti
 |---|---|
 | `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill call, the timer, and the data behind each tab |
 | `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse) |
-| `hooks/files.tsx` | The Changes list (a client module) |
+| `hooks/files.tsx` | The Explorer, Changes and Git lists, and the file and diff viewer (a client module) |
 | `skills/side-pane/SKILL.md` | Lets Claude open or close the pane when you ask |
 | `types/index.d.ts` | Types for the saved Changes and Agents lists |
 
-Text that comes from outside the plugin (file paths, agent descriptions, audit log lines) has control characters replaced with spaces before it is drawn, so it cannot send terminal escape sequences.
+Text that comes from outside the plugin (file paths, file contents, diffs, summaries, agent descriptions, audit log lines) has control characters replaced with spaces before it is drawn, so it cannot send terminal escape sequences.
 
 ## License
 

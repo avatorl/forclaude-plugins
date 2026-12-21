@@ -16,13 +16,13 @@ All five plugins are for Windows. Each has its own README with the full details 
 |---|---|---|
 | [guard-and-audit](#guard-and-audit) | A safety check before Claude's actions (secrets, private folders, risky commands) and a per-session log of what it did. | `/plugin install guard-and-audit@avatorl` |
 | [image-viewer](#image-viewer) | Shows the images Claude is working with in a Windows Terminal side pane, next to your chat. | `/plugin install image-viewer@avatorl` |
-| [side-pane](#side-pane) | A live pane that tracks failed and blocked tool calls, changed files and subagents. | `/plugin install side-pane@avatorl` |
+| [side-pane](#side-pane) | A live pane with the session's files, Git changes, subagents, and failed or blocked actions. | `/plugin install side-pane@avatorl` |
 | [sound-and-toast](#sound-and-toast) | Short movie-quote sounds when Claude finishes, needs you or fails, plus Windows pop-ups when it is waiting. | `/plugin install sound-and-toast@avatorl` |
 | [status-line](#status-line) | A four-row status bar with context, cost, Git state and usage limits at a glance. | `/plugin install status-line@avatorl` |
 
 **Two of them work together:** guard-and-audit writes the log of blocked, asked-about and failed actions, and side-pane's Audit tab shows that log live, next to your chat. Without guard-and-audit, the Audit tab stays empty. Without side-pane, you can still read the log with `/guard-log-review`.
 
-Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [status-line](plugins/status-line)
+Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [sound-and-toast](plugins/sound-and-toast) · [status-line](plugins/status-line)
 
 ---
 
@@ -113,7 +113,7 @@ You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane
 **Requirements**
 - Windows
 - Claude Code (a recent version)
-- For the Audit tab only: the [guard-and-audit](#guard-and-audit) plugin. The Audit tab only shows what guard-and-audit logs; without it the tab stays empty. (Your own hooks work too, if they write the same log format to `~/.claude/audit/YYYY-MM/<session id>.log`.) The other two tabs need nothing.
+- For the Audit tab only: the [guard-and-audit](#guard-and-audit) plugin. The Audit tab only shows what guard-and-audit logs; without it the tab stays empty. (Your own hooks work too, if they write the same log format to `~/.claude/audit/YYYY-MM/<session id>.log`.) The other three tabs need nothing (Git needs git installed).
 
 **Install**
 

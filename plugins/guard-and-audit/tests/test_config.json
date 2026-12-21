@@ -4,6 +4,8 @@
   "_private_folders": "DENY (check A). Folders Claude must never read, list or change. Relative paths, junctions and symlinks leading there are caught too. match_name_in_text: also block any command whose TEXT contains the folder's name, ignoring spaces, punctuation and case (catches split or quoted spellings, but also blocks commands that merely mention the name). Use it only for distinctive names, never for common ones like 'Documents'.",
   "private_folders": [
     { "path": "C:/GuardTest/SecretStuff", "match_name_in_text": true },
+    { "path": "C:/GuardTest/\u041f\u0440\u0438\u0432\u0430\u0442", "match_name_in_text": false },
+    { "path": "//fileserver/guardtest", "match_name_in_text": false },
     { "path": "C:/GuardTest/ClientData", "match_name_in_text": false }
   ],
 

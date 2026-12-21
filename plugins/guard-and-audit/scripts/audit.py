@@ -27,7 +27,7 @@
 #  Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit, "async": true (runs in the background, never delays Claude).
 #  Run as: python -I -S "${CLAUDE_PLUGIN_ROOT}/scripts/audit.py". Writing and redaction live in hooklib.py.
 # =====================================================================================================================
-import json, os, sys
+import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hooklib  # noqa: E402
@@ -36,9 +36,7 @@ import hooklib  # noqa: E402
 def main():
     """Read the hook input from stdin and log one line. Never fails loudly: the log is best effort."""
     try:
-        d = json.load(sys.stdin)
-        if not isinstance(d, dict):
-            return
+        d = hooklib.read_hook_input()
         ti = d.get("tool_input") or {}
         # Shell tools: the command; file tools: the file. Only file NAMES are logged, never file contents.
         what = ti.get("command") or ti.get("file_path") or ti.get("notebook_path") or "?"

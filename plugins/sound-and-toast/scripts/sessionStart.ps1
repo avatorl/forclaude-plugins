@@ -7,6 +7,4 @@
 $hookInput = try { [Console]::In.ReadToEnd() | ConvertFrom-Json } catch { $null }
 if ($hookInput.source -eq 'compact') { exit 0 }
 
-if ([Environment]::GetEnvironmentVariable('CLI_SOUND', 'User') -eq 'on') {
-    (New-Object System.Media.SoundPlayer (Join-Path $PSScriptRoot '..\sounds\t2_learning_computer_x.wav')).PlaySync()
-}
+& "$PSScriptRoot\playSound.ps1" t2_learning_computer_x.wav

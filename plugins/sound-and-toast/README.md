@@ -55,17 +55,18 @@ All hooks are in `hooks/hooks.json`, all async (nothing makes Claude wait). Scri
 | Script | Event (matcher) | What it does |
 |---|---|---|
 | `sessionStart.ps1` | `SessionStart` | Sound `t2_learning_computer_x.wav`; skipped after compaction |
-| `userPromptSubmit.ps1` | `UserPromptSubmit` | `no-problemo.wav` |
-| `stop.ps1` | `Stop` | `t1_excellent.wav` |
-| `stopFailure.ps1` | `StopFailure` | `ill-be-back-voice.wav` (critical) |
-| `postToolUseFailure.ps1` | `PostToolUseFailure` | `what-the-hell-is-happening.wav` |
+| `playSound.ps1` | `UserPromptSubmit` | `no-problemo.wav` |
+| `playSound.ps1` | `Stop` | `t1_excellent.wav` |
+| `playSound.ps1` | `StopFailure` | `ill-be-back-voice.wav` (critical) |
+| `playSound.ps1` | `PostToolUseFailure` | `what-the-hell-is-happening.wav` |
 | `permissionRequest.ps1` | `PermissionRequest` | `i-swear-i-will-not-kill-anyone.wav` (critical); debounced 3 s with `%TEMP%\claude-permission-sound.stamp` under the mutex `Local\ClaudePermissionSound` |
-| `elicitation.ps1` | `Elicitation` | `i-need-your-clothes-your-boots-and-your-motorcycle.wav` (critical) |
-| `permissionDenied.ps1` | `PermissionDenied` | `negative.wav` (auto-mode classifier refusals only) |
-| `postCompact.ps1` | `PostCompact` | `no-fate.wav` |
-| `idlePrompt.ps1` | `Notification` (`idle_prompt`) | `who-is-in-charge-there.wav` (critical) |
+| `playSound.ps1` | `Elicitation` | `i-need-your-clothes-your-boots-and-your-motorcycle.wav` (critical) |
+| `playSound.ps1` | `PermissionDenied` | `negative.wav` (auto-mode classifier refusals only) |
+| `playSound.ps1` | `PostCompact` | `no-fate.wav` |
+| `playSound.ps1` | `Notification` (`idle_prompt`) | `who-is-in-charge-there.wav` (critical) |
 | `notifyToast.ps1` | `Notification` (`idle_prompt`, `permission_prompt`, `elicitation_dialog`) and `StopFailure` | Windows toast through the WinRT API; no sound; ignores `CLI_SOUND`; skipped when `%TEMP%\claude-notifications-off\<session_id>` exists |
 
+- `playSound.ps1 <file> [-Critical]` plays every sound; `sessionStart.ps1` and `permissionRequest.ps1` add a check and then call it. To change which sound an event plays, edit the file name in `hooks/hooks.json`.
 - Sound scripts run as `pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ...` and play with `System.Media.SoundPlayer` (PCM WAV only) when `CLI_SOUND` is `on`; the critical ones also when it is `alerts`.
 - `notifyToast.ps1` runs under `powershell.exe` (5.1) because the toast API needs it. One toast tag per type (`claude-idle`, `claude-perm`, `claude-mcp`, `claude-error`), so a newer toast replaces an older one of the same type.
 - Skills: `sound` (sets `CLI_SOUND`), `notifications` (creates/removes the per-session flag file).

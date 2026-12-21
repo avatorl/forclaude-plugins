@@ -1,6 +1,6 @@
 // Files and Git tabs: the client module that draws a list of files. The Files tab
 // (mode 'session') has two views, Changes (the files Claude wrote or edited) and
-// Explorer (the top level of the session's folder); the Git tab (mode 'git') lists
+// Explorer (the session's folder and its subfolders); the Git tab (mode 'git') lists
 // what `git status` reports. register.tsx passes the rows and the mode.
 import type { ClientModule } from 'claude-code'
 
@@ -12,19 +12,47 @@ type Row = {
   added: number
   removed: number
 }
-// `git` is the list from git status, or null until the person first asks for it;
-// `gitNote` says why it is empty when git could not answer.
-// One item of the Explorer view: a file or folder at the top of the session's folder.
+// One item of the Explorer view: a file or folder of the folder being shown, or the
+// first row that opens the session's folder in Total Commander (special).
 type Entry = { name: string; isDir: boolean; special?: 'tc' }
-type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; view?: { name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string } | null; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
-type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string; vtop?: number; lastClick?: { i: number; t: number } }
+// The document shown in place of the list.
+type Doc = { name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string }
+// What register.tsx passes. `git` is the list from git status, or null until it has been
+// read; `gitNote` says why it is empty when git could not answer.
+type Props = {
+  mode?: 'session' | 'git'
+  rows: Row[]
+  explorer?: Entry[]
+  explorerDir?: string
+  explorerUp?: boolean
+  view?: Doc | null
+  git?: Row[] | null
+  gitNote?: string
+  gitNotRepo?: boolean
+  summary?: string
+  summaryBusy?: boolean
+  cols?: number
+}
+// What the list remembers: the selected row, the first visible row, the view showing, the
+// folder to select after going up, the viewer's first line, and the last click.
+type State = {
+  sel: number
+  top?: number
+  summary?: boolean
+  sub?: 'changes' | 'explorer'
+  want?: string
+  vtop?: number
+  lastClick?: { i: number; t: number }
+}
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
 // footer takes the last four rows (a blank spacer, the count, two lines of hints).
 const PER = 3
 // Two clicks on the same row this close together (in ms) count as a double click.
-const HALF_SECOND = 500
+const DOUBLE_CLICK_MS = 500
+// The header's second button, Changes, starts at this column (after "[Explorer] ").
+const CHANGES_COL = 11
 
 // File name colors: markdown is light blue, bright blue when selected; any
 // other file is the default color, white when selected.
@@ -49,7 +77,7 @@ const clipStart = (s: string, max: number) =>
 const statsOf = (r: Row) =>
   (r.added > 0 ? `  +${r.added}` : '') + (r.removed > 0 ? ` -${r.removed}` : '')
 
-// ---- Markdown viewer (Explorer: `v` on a .md file) ----
+// ---- Viewer (`v`: a file's content, `d`: a diff) ----
 // A small, forgiving Markdown renderer for the pane: headings, bullet and numbered
 // lists, quotes, code blocks, rules, tables and inline bold, italic, code and links.
 // It turns the text into screen lines (already wrapped to the pane's width) so the
@@ -91,8 +119,7 @@ const wrapSpans = (spans: Span[], first: Span, rest: Span, avail: number): VLine
     // Keep the spaces as part of the words, so the styles join up cleanly.
     for (const piece of sp.t.split(/(?<=\s)/)) {
       if (piece === '') continue
-      const word = piece.replace(/\s+$/, '')
-      if (len + piece.length > width && len > (cur[0] === first ? first : rest).t.length) flush()
+      if (len + piece.length > width && cur.length > 1) flush()
       let w = piece
       // A single word wider than the pane is cut into pieces.
       while (len + w.replace(/\s+$/, '').length > width) {
@@ -105,20 +132,20 @@ const wrapSpans = (spans: Span[], first: Span, rest: Span, avail: number): VLine
         cur.push({ ...sp, t: w })
         len += w.length
       }
-      void word
     }
   }
   if (cur.length > 1 || lines.length === 0) lines.push(cur)
   return lines
 }
 
+// A Markdown text as screen lines, one block type at a time.
 const renderMarkdown = (text: string, width: number): VLine[] => {
   const out: VLine[] = []
   const src = text.replace(/\r\n?/g, '\n').split('\n')
-  const blank = () => { if (out.length > 0 && out[out.length - 1].length > 0) out.push([]) }
+  const blank = () => { if ((out.at(-1)?.length ?? 0) > 0) out.push([]) }
   let fence = false
   for (let i = 0; i < src.length; i++) {
-    const line = src[i]
+    const line = src[i] ?? ''
     // Code block: lines are shown as they are, cut at the pane's edge.
     if (/^\s*(```|~~~)/.test(line)) {
       fence = !fence
@@ -133,23 +160,25 @@ const renderMarkdown = (text: string, width: number): VLine[] => {
     let m: RegExpMatchArray | null
     if ((m = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/))) {
       blank()
-      const level = m[1].length
+      const [, marks = '', title = ''] = m
+      const level = marks.length
       const color = level === 1 ? '#ff9e64' : level === 2 ? '#e0af68' : '#7aa2f7'
-      const spans = inlineSpans(m[2], { bold: true, color })
+      const spans = inlineSpans(title, { bold: true, color })
       out.push(...wrapSpans(spans, { t: '' }, { t: '' }, width))
-      if (level <= 2) out.push([{ t: '─'.repeat(Math.min(width, Math.max(3, m[2].length))), color: '#5c5c5c' }])
+      if (level <= 2) out.push([{ t: '─'.repeat(Math.min(width, Math.max(3, title.length))), color: '#5c5c5c' }])
     } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
       blank()
       out.push([{ t: '─'.repeat(width), color: '#5c5c5c' }])
     } else if ((m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) {
-      const indent = ' '.repeat(Math.min(8, m[1].replace(/\t/g, '  ').length))
-      const mark = /\d/.test(m[2]) ? m[2] + ' ' : '• '
-      const task = m[3].match(/^\[( |x|X)\]\s+(.*)$/)
-      const body = task ? task[2] : m[3]
+      const [, space = '', bullet = '', item = ''] = m
+      const indent = ' '.repeat(Math.min(8, space.replace(/\t/g, '  ').length))
+      const mark = /\d/.test(bullet) ? bullet + ' ' : '• '
+      const task = item.match(/^\[( |x|X)\]\s+(.*)$/)
+      const body = task ? (task[2] ?? '') : item
       const lead = indent + (task ? (task[1] === ' ' ? '☐ ' : '☑ ') : mark)
       out.push(...wrapSpans(inlineSpans(body), { t: lead, color: '#7aa2f7' }, { t: ' '.repeat(lead.length) }, width))
     } else if ((m = line.match(/^\s*>\s?(.*)$/))) {
-      out.push(...wrapSpans(inlineSpans(m[1], { italic: true, color: '#9aa5b1' }), { t: '▎ ', color: '#5c5c5c' }, { t: '▎ ', color: '#5c5c5c' }, width))
+      out.push(...wrapSpans(inlineSpans(m[1] ?? '', { italic: true, color: '#9aa5b1' }), { t: '▎ ', color: '#5c5c5c' }, { t: '▎ ', color: '#5c5c5c' }, width))
     } else if (/^\s*\|.*\|\s*$/.test(line)) {
       // Table row: cells joined by a bar; the --- separator row becomes a rule.
       const cells = line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())
@@ -163,7 +192,7 @@ const renderMarkdown = (text: string, width: number): VLine[] => {
       out.push(...wrapSpans(inlineSpans(line.trim()), { t: '' }, { t: '' }, width))
     }
   }
-  while (out.length > 0 && out[out.length - 1].length === 0) out.pop()
+  while (out.at(-1)?.length === 0) out.pop()
   return out
 }
 
@@ -224,8 +253,19 @@ const codeLines = (text: string, ext: string, width: number): VLine[] => {
   })
 }
 
-// Surface module: draws the changed-files list. Up/Down move, Enter asks the
-// hooks module (via post) to open the selected file, or show it in Explorer.
+// The viewer's screen lines. The last document is remembered, because the pane is drawn
+// again for every key press and a long file takes a while to format.
+let formatted: { text: string; kind: Doc['kind']; ext: string; width: number; lines: VLine[] } | null = null
+const docLines = ({ text, kind, ext }: Doc, width: number): VLine[] => {
+  if (!formatted || formatted.text !== text || formatted.kind !== kind || formatted.ext !== ext || formatted.width !== width) {
+    const lines = kind === 'md' ? renderMarkdown(text, width) : kind === 'diff' ? diffLines(text, width) : codeLines(text, ext, width)
+    formatted = { text, kind, ext, width, lines }
+  }
+  return formatted.lines
+}
+
+// Surface module: draws the list (or the viewer or summary in its place). Up/Down
+// move; the other keys ask the hooks module (via post) to act on the selected row.
 const Files: ClientModule<Props, State> = (props, surface) => {
   const { Box, Text } = surface.elements
   // Which list this tab draws: the files Claude changed with its own tools
@@ -263,15 +303,16 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       : saved < 0
         ? explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0
         : Math.min(saved, Math.max(0, n - 1))
-  // Markdown viewer: when the hooks module sends a document, it replaces the list.
+  // Viewer: when the hooks module sends a document, it replaces the list.
   const viewing = !!props.view
-  const vlines = !props.view ? [] : props.view.kind === 'md' ? renderMarkdown(props.view.text, width) : props.view.kind === 'diff' ? diffLines(props.view.text, width) : codeLines(props.view.text, props.view.ext, width)
+  const vlines = props.view ? docLines(props.view, width) : []
   const vrows = surface.rows > 0 ? Math.max(1, surface.rows - 4 - HEADER) : Math.max(1, vlines.length)
   const vmax = Math.max(0, vlines.length - vrows)
   const vtop = Math.min(surface.state?.vtop ?? 0, vmax)
-  // Scrolls the viewer; the list's own place (selection, top) is kept for when it closes.
-  const vscroll = (to: number) =>
-    surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: Math.max(0, Math.min(vmax, to)) })
+  // Moves the viewer to a line; the list's own place (selection, top) is kept for when it closes.
+  const setVtop = (vtop: number) =>
+    surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop })
+  const vscroll = (to: number) => setVtop(Math.max(0, Math.min(vmax, to)))
   const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / per)) : n
   const maxTop = Math.max(0, n - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
@@ -313,7 +354,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       if (kn === 'home') return vscroll(0)
       if (kn === 'end') return vscroll(vmax)
       if (['escape', 'esc', 'v', 'q', 'return', 'backspace', 'left'].includes(k.key) || (k.key === 'd' && props.view?.kind === 'diff')) {
-        surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
+        setVtop(0)
         return surface.post({ viewClose: true })
       }
       return
@@ -326,13 +367,13 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       const row = explorer ? undefined : rows[sel]
       const isFile = !!entry && !entry.special && entry.name !== '..' && !entry.isDir
       const ref = !!entry && !entry.special && entry.name !== '..'
-      surface.setState({ sel: saved, top, summary: surface.state?.summary, sub: surface.state?.sub, want: surface.state?.want, vtop: 0 })
+      setVtop(0)
       if (k.key === 'v' && isFile) return surface.post({ view: entry!.name })
       if (k.key === 'v' && row) return surface.post({ viewPath: row.path })
       if (k.key === 'd' && row) return surface.post({ diffPath: row.path })
       if (k.key === '@' && ref) return surface.post({ refEntry: entry!.name })
       if (k.key === '@' && row) return surface.post({ refPath: row.path })
-      if (k.key !== 'd') return
+      return
     }
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
@@ -383,36 +424,22 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     }
   })
 
-  // The list starts at row 0; each file is 3 rows: blank, path, name. The
-  // footer is the last row.
+  // Mouse. Under the header (Files tab only), the list starts; the footer is at the bottom.
   surface.onPointer(p => {
-    // Viewer: the mouse wheel scrolls three lines. The pane's pointer events are not
-    // documented for the wheel, so this accepts the likely spellings: a type with
-    // "wheel" or "scroll" in it, and a direction from the type, a delta or a button.
-    if (viewing) {
-      const q = p as any
-      const tag = `${q.type ?? ''} ${q.button ?? ''} ${q.direction ?? ''}`.toLowerCase()
-      // The pane does not pass wheel events (only moves and clicks), so a click also
-      // scrolls: in the upper half of the text one page up, in the lower half one page down.
-      if (q.type === 'down') return vscroll(vtop + (p.y - HEADER < vrows / 2 ? -vrows : vrows))
-      if (!/wheel|scroll/.test(tag)) return
-      const delta = Number(q.deltaY ?? q.dy ?? q.delta ?? 0)
-      const up = /up/.test(tag) || delta < 0
-      const down = /down/.test(tag) || delta > 0
-      if (up !== down) vscroll(vtop + (down ? 3 : -3))
-      return
-    }
     if (p.type !== 'down') return
-    // The header row holds the two view names: left half Explorer, right half Changes.
-    if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? -1 : 0, top: 0, sub: p.x < 12 ? 'explorer' : 'changes' })
+    // Viewer: the pane passes no mouse wheel events, so a click scrolls: in the upper
+    // half of the text one page up, in the lower half one page down.
+    if (viewing) return vscroll(vtop + (p.y - HEADER < vrows / 2 ? -vrows : vrows))
+    // The header row holds the two view names.
+    if (HEADER > 0 && p.y < HEADER) return put(p.x < CHANGES_COL ? { sel: -1, top: 0, sub: 'explorer' } : { sel: 0, top: 0, sub: 'changes' })
     const y = p.y - HEADER
     const i = top + Math.floor(y / per)
     if (y >= 0 && y < visible * per && i < n) {
       // The pointer events carry no click count, so a double click is two clicks on
-      // the same Explorer row within HALF_SECOND.
+      // the same Explorer row within DOUBLE_CLICK_MS.
       const now = Date.now()
       const last = surface.state?.lastClick
-      if (explorer && last && last.i === i && now - last.t < HALF_SECOND) return activate(i)
+      if (explorer && last && last.i === i && now - last.t < DOUBLE_CLICK_MS) return activate(i)
       surface.setState({ sel: i, top, summary: surface.state?.summary, sub: surface.state?.sub, lastClick: { i, t: now } })
     }
   })
@@ -489,9 +516,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         ) : null}
         {viewing
           ? vlines.slice(vtop, vtop + vrows).map((ln, k) => (
-              <Box key={k} flexDirection="row">
+              <Box key={String(k)} flexDirection="row">
                 {ln.length === 0 ? <Text> </Text> : ln.map((sp, j) => (
-                  <Text key={j} bold={sp.bold} italic={sp.italic} underline={sp.underline} color={sp.color}>{sp.t}</Text>
+                  <Text key={String(j)} bold={sp.bold} italic={sp.italic} underline={sp.underline} color={sp.color}>{sp.t}</Text>
                 ))}
               </Box>
             ))

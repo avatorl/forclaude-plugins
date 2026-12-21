@@ -72,12 +72,9 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   // Rows from index `top` through `sel` must fit; scroll `top` down until they do.
   const fitTop = (sel: number, top: number) => {
     let t = Math.min(top, sel)
-    const used = () => {
-      let h = 0
-      for (let i = t; i <= sel; i++) h += heightOf(i)
-      return h
-    }
-    while (t < sel && used() > avail) t++
+    let used = 0
+    for (let i = t; i <= sel; i++) used += heightOf(i)
+    while (t < sel && used > avail) used -= heightOf(t++)
     return t
   }
 

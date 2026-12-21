@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.6.2
+# Version: 1.6.3
 #
 # Claude Code runs this script on every status line refresh and pipes a JSON payload
 # (model, context window, cost, rate limits, workspace...) to its stdin. The script
@@ -31,7 +31,7 @@
 #     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.6.2'
+$script:StatuslineVersion = '1.6.3'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -469,20 +469,20 @@ function Get-Number($Value) {
 function Get-SafeText($Value) {
     if ($null -eq $Value) { return $null }
     $text = [string]$Value
-    $text = [regex]::Replace($text, '[\x00-\x1F\x7F]', ' ')
+    $text = [regex]::Replace($text, '[\x00-\x1F\x7F-\x9F]', ' ')   # \x9B also starts a terminal command
     $text = [regex]::Replace($text, '\s+', ' ').Trim()
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
     return $text
 }
 
-# 950, 4.5K, 2.6M
+# 950, 4.5K, 2.6M. The limits allow for rounding: 999,960 is "1M", not "1000K".
 function Format-CompactNumber($Value) {
     $number = Get-Number $Value
     if ($null -eq $number) { return $null }
-    if ($number -ge 1000000) {
+    if ($number -ge 999950) {
         return ([math]::Round($number / 1000000, 1, [MidpointRounding]::AwayFromZero)).ToString('0.#', [cultureinfo]::InvariantCulture) + 'M'
     }
-    if ($number -ge 1000) {
+    if ($number -ge 999.5) {
         return ([math]::Round($number / 1000, 1, [MidpointRounding]::AwayFromZero)).ToString('0.#', [cultureinfo]::InvariantCulture) + 'K'
     }
     return ([math]::Round($number, 0, [MidpointRounding]::AwayFromZero)).ToString('0', [cultureinfo]::InvariantCulture)
@@ -773,7 +773,7 @@ function Read-TranscriptTokenTotals([string]$Path) {
     # Load saved state; start over if it is missing, corrupt, or the file shrank (rewritten).
     $state = $null
     if (Test-Path -LiteralPath $statePath) {
-        try { $state = Get-Content -Raw -LiteralPath $statePath | ConvertFrom-Json -AsHashtable } catch { $state = $null }
+        try { $state = [System.IO.File]::ReadAllText($statePath) | ConvertFrom-Json -AsHashtable } catch { $state = $null }
     }
     # Version 3: Baseline is recorded only for the first counted call; older
     # state files (including ones with a wrong Baseline) are rebuilt once.

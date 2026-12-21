@@ -114,6 +114,7 @@ class ShowImageError(Exception):
 # --- small file helpers ----------------------------------------------------------
 
 def remove_quietly(path: str | Path) -> None:
+    """Delete one of the script's own files; a file that is missing or in use is ignored."""
     try:
         os.remove(path)
     except OSError:
@@ -146,7 +147,13 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
+def same_file_key(path: object) -> str:
+    """A path in the form used to compare images: Windows paths ignore upper and lower case."""
+    return os.path.normcase(str(path))
+
+
 def _fresh(path: Path, max_age: float) -> bool:
+    """True if the file was written less than max_age seconds ago."""
     return time.time() - _mtime(path) < max_age
 
 
@@ -212,6 +219,8 @@ def prune(items: list[dict]) -> None:
         if d.is_dir() and d != STATE:
             newest = max(_mtime(d), _mtime(d / "items.json"), _mtime(d / "heartbeat"))
             if now - newest > STALE_SESSION_AGE:
+                # WARNING: deletes a whole folder. Only folders directly inside this plugin's own
+                # %TEMP%\\claude-show-image, holding Sixel copies and state, never originals.
                 shutil.rmtree(d, ignore_errors=True)
 
 
@@ -322,12 +331,14 @@ def launch_pane(size: float, window: bool) -> None:
         # "-w 0" = the most recently used window; the standalone ";" starts a second
         # wt command that moves focus back to the pane the user was typing in.
         cmd = [wt, "-w", "0", "split-pane", "-V", "-s", f"{size:.2f}"] + ps + [";", "move-focus", "left"]
+    # Mark the pane as starting before it does: the viewer removes the mark once it runs.
+    LAUNCHING.write_text(str(time.time()), encoding="ascii")
     try:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, close_fds=True)
     except OSError as exc:
+        remove_quietly(LAUNCHING)
         raise ShowImageError(f"could not start Windows Terminal: {exc}") from None
-    LAUNCHING.write_text(str(time.time()), encoding="ascii")
 
 
 def wait_until_ready(since: float) -> bool:
@@ -351,6 +362,7 @@ def ensure_pane(size: float, window: bool) -> tuple[str, bool]:
 
 
 def not_started_error(what: str) -> ShowImageError:
+    """The error for a pane that never reported in; `what` says what did succeed."""
     return ShowImageError(
         f"{what}, but the viewer pane did not start within {READY_WAIT:.0f} s. "
         "Is Claude Code running in Windows Terminal, and is PowerShell allowed to run scripts?")
@@ -384,10 +396,10 @@ def cmd_add(a: argparse.Namespace) -> str:
         six = STATE / f"img_{time.time_ns()}.six"
         six.write_text(to_sixel(im), encoding="ascii")
 
-        key = os.path.normcase(str(path))
+        key = same_file_key(path)
         items = []
         for it in load_items():                    # same file again: move it to the top
-            if os.path.normcase(str(it.get("src", ""))) == key:
+            if same_file_key(it.get("src", "")) == key:
                 remove_six(it["six"])
             else:
                 items.append(it)
@@ -442,8 +454,8 @@ def cmd_clear(_: argparse.Namespace) -> str:
     return "cleared the image stack"
 
 
-def cmd_selected(_: argparse.Namespace) -> str:
-    """Report the image the user has selected in the pane (arrows / mouse wheel)."""
+def selected_item(items: list[dict]) -> tuple[int, dict]:
+    """The image selected in the pane (arrows / mouse wheel), as (its number, its entry in items)."""
     if not pane_alive():
         raise ShowImageError("no viewer pane is open")
     try:
@@ -451,25 +463,33 @@ def cmd_selected(_: argparse.Namespace) -> str:
         src, number = str(sel["src"]), int(sel["number"])
     except (OSError, ValueError, KeyError, TypeError):
         raise ShowImageError("the pane has not reported a selection yet")
-    items = load_items()
-    for i, it in enumerate(items):                 # the pane may be a moment behind the stack
-        if os.path.normcase(str(it.get("src", ""))) == os.path.normcase(src):
-            return f"selected: #{i + 1} of {len(items)} is {it.get('name', Path(src).name)} ({src})"
+    for i, it in enumerate(items, 1):              # the pane may be a moment behind the stack
+        if same_file_key(it.get("src", "")) == same_file_key(src):
+            return i, it
     raise ShowImageError(f"selected image #{number} is no longer in the stack")
+
+
+def cmd_selected(_: argparse.Namespace) -> str:
+    """Report the image the user has selected in the pane."""
+    items = load_items()
+    number, it = selected_item(items)
+    src = str(it["src"])
+    return f"selected: #{number} of {len(items)} is {it.get('name', Path(src).name)} ({src})"
 
 
 def cmd_remove(a: argparse.Namespace) -> str:
     """Take one image out of the stack (Del in the pane) and delete its Sixel copy.
 
-    The image is matched by its original path, the same key cmd_add uses. The original file
-    is never touched: only the pane's own copy goes.
+    The image is matched by its original path, as typed or with links followed (the form
+    cmd_add stores). The original file is never touched: only the pane's own copy goes.
     """
-    key = os.path.normcase(os.path.abspath(a.image))
+    typed = os.path.abspath(os.path.expanduser(a.image))
+    keys = {same_file_key(typed), same_file_key(os.path.realpath(typed))}
     removed = 0
     with state_lock():
         kept = []
         for it in load_items():
-            if os.path.normcase(os.path.abspath(str(it.get("src", "")))) == key:
+            if same_file_key(os.path.abspath(str(it.get("src", "")))) in keys:
                 remove_six(it["six"])
                 removed += 1
             else:
@@ -492,11 +512,8 @@ def cmd_view(a: argparse.Namespace) -> str:
     """
     items = load_items()
     if a.view == "selected":
-        cmd_selected(a)       # raises unless the pane runs and the selection is still in the stack
-        sel = json.loads(SELECTED.read_text(encoding="utf-8"))
-        src = str(sel["src"])
-        number = next(i for i, it in enumerate(items, 1)
-                      if os.path.normcase(str(it.get("src", ""))) == os.path.normcase(src))
+        number, it = selected_item(items)   # raises unless the pane runs and the image is still there
+        src = str(it["src"])
     else:
         try:
             number = int(a.view)
@@ -544,6 +561,7 @@ def cmd_list(_: argparse.Namespace) -> str:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Read the command line; a wrong combination prints how to use it and exits with code 2."""
     ap = argparse.ArgumentParser(description="Show images in a Windows Terminal side pane.")
     ap.add_argument("image", nargs="?", help="image file to add as #1")
     group = ap.add_mutually_exclusive_group()
@@ -584,6 +602,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     """Run one command and print one line; errors become one line on stderr and exit code 1."""
+    # Windows would otherwise print in an old regional code page, which has no room for many
+    # letters: showing an image with such a name worked, but then reported a failure.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     a = parse_args(argv)
     try:
         STATE.mkdir(parents=True, exist_ok=True)
@@ -609,7 +631,8 @@ def main(argv: list[str]) -> int:
         print(f"show_image: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # never a traceback: callers (hook, agent) expect one line
-        print(f"show_image: unexpected {exc.__class__.__name__}: {exc}", file=sys.stderr)
+        print(f"show_image: something unexpected went wrong, so nothing more was done "
+              f"(details: {exc.__class__.__name__}: {exc})", file=sys.stderr)
         return 1
     print(msg)
     return 0

@@ -1,3 +1,5 @@
+# Smoke test for statusline.ps1: feeds it made-up input and checks what it prints. Uses a temporary folder in place of
+# your profile, so your own settings and saved state are never read or changed. Run: pwsh -File statusline-smoke.ps1
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $scriptPath = Join-Path $PSScriptRoot '..\statusline.ps1'
@@ -163,6 +165,13 @@ try {
     }
     Assert-Contains $fitted @('D:\Projects', 'Investigate why', 'some-very-long', "$([char]0x2026) | ", '+12 -3')
 
+    # The countdowns below are checked to the minute, so set the reset times again: on a busy computer the runs above
+    # can take longer than the 30 seconds of margin.
+    $freshPayload = $payload | ConvertFrom-Json -AsHashtable
+    $freshPayload.rate_limits.five_hour.resets_at = [DateTimeOffset]::UtcNow.AddHours(4).AddSeconds(55).ToUnixTimeSeconds()
+    $freshPayload.rate_limits.seven_day.resets_at = [DateTimeOffset]::UtcNow.AddDays(3).AddSeconds(55).ToUnixTimeSeconds()
+    $payload = $freshPayload | ConvertTo-Json -Depth 8 -Compress
+
     # A reset time out of range breaks only its own window: 5h still shows, and the
     # status line version still ends the bottom row.
     $badReset = $payload | ConvertFrom-Json -AsHashtable
@@ -170,6 +179,12 @@ try {
     $badPlain = Invoke-StatusLine ($badReset | ConvertTo-Json -Depth 8 -Compress)
     Assert-Contains $badPlain @("$([char]0x21BB) 4h 1m", '7d 82%')
     if (($badPlain -split "`n")[-1] -notmatch 's\.l\. v\d+\.\d+\.\d+$') { throw "Bottom row should end with the s.l. version: $badPlain" }
+
+    # Terminal control characters in a name are dropped, also the single-character form (U+009B), and
+    # 999,960 rounds to 1M.
+    $control = Invoke-StatusLine ('{"model":{"display_name":"Op' + '\u009b31m\u001b[31mus"},"context_window":{"context_window_size":999960,"used_percentage":0}}') -Raw
+    if ($control.Contains([string][char]0x9B) -or $control.Contains("$esc[31mus")) { throw "Control characters were printed: $control" }
+    if (-not $control.Contains('of 1M')) { throw "999,960 should be shown as 1M: $control" }
 
     # Invalid JSON must not fail.
     [void](Invoke-StatusLine 'not-json')

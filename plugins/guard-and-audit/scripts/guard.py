@@ -51,7 +51,7 @@
 #  Every deny/ask is also written to the diagnostic log ~/.claude/audit/YYYY-MM/<session id>.log (see hooklib.py).
 #  Regression tests: tests/test_guard.py (python -I -S tests/test_guard.py, from the plugin's folder).
 # =====================================================================================================================
-import fnmatch, json, os, re, shlex, subprocess, sys, time
+import fnmatch, functools, json, os, posixpath, re, shlex, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hooklib  # noqa: E402  (log writing and secret redaction, shared with audit.py)
@@ -68,22 +68,45 @@ TEMP = os.environ.get("TEMP") or os.path.join(HOME, "AppData", "Local", "Temp")
 #  another folder). canon() turns all of them into one lower-case form with forward slashes and the junctions followed,
 #  so a rule written once catches every spelling.
 
+@functools.lru_cache(maxsize=None)
 def canon(p):
-    """Real location of a path: junctions/links followed, lower case, forward slashes, no trailing slash."""
+    """Real location of a path: junctions/links followed, lower case, forward slashes, no trailing slash.
+    Answers are remembered, and a path that doesn't exist is worked out from its parent folder: most "paths" in a long
+    command are ordinary words, and asking Windows for the real location of each one took longer than the hook's
+    timeout."""
     try:
+        p = os.path.abspath(p)
+        parent, name = os.path.split(p)
+        if name and not os.path.lexists(p):
+            return canon(parent) + "/" + name.lower()
         p = os.path.realpath(p)
     except (OSError, ValueError):
-        p = os.path.abspath(p)
+        pass
     return p.replace("\\", "/").rstrip("/").lower()
 
 
-_HOME_VARS = ("$env:userprofile", "${env:userprofile}", "%userprofile%", "${home}", "$home", "~")
+_HOME_VARS = ("$env:userprofile", "${env:userprofile}", "%userprofile%", "$env:home", "${home}", "$home", "~")
 _TEMP_VARS = ("$env:temp", "${env:temp}", "%temp%", "$tmpdir", "${tmpdir}", "/tmp")
 
 
+# Longer Windows spellings of an ordinary path, and what they are shortened to.
+_LONG_FORMS = [
+    (re.compile(r"^(?:microsoft\.powershell\.core/)?filesystem::", re.I), ""),           # PowerShell: FileSystem::C:/x
+    (re.compile(r"^file:/{2,3}(?:localhost/)?(?=/?[a-z]:)", re.I), ""),                    # file:///C:/x
+    (re.compile(r"^//[?.]/unc/", re.I), "//"),                                             # //?/UNC/server/share
+    (re.compile(r"^//[?.]/"), ""),                                                         # //?/C:/x
+    (re.compile(r"^//(?:localhost|127\.0\.0\.1|\.)/([a-z])\$(?=/|$)", re.I), r"\1:"),      # //localhost/c$/x
+    (re.compile(r"^/([a-z]:)", re.I), r"\1"),                                              # /C:/x
+    (re.compile(r"::\$data$", re.I), ""),                                                 # C:/x.txt::$DATA (same file)
+]
+
+
+@functools.lru_cache(maxsize=None)
 def resolve(p, cwd):
     """A path as typed in a command or tool call -> canon() form. None if it depends on a variable we can't know."""
     p = p.strip().strip("\"'").replace("\\", "/")
+    for rx, short in _LONG_FORMS:
+        p = rx.sub(short, p)
     if not p:
         return None
     low = p.lower()
@@ -97,10 +120,12 @@ def resolve(p, cwd):
         break
     if re.search(r"[$%`]", p):          # still contains a variable: unknown at this point
         return None
-    m = re.match(r"^(?:/mnt)?/([a-zA-Z])(/|$)(.*)", p)  # Git Bash / WSL style /c/Users -> c:/Users
+    m = re.match(r"^(?:/mnt|/cygdrive)?/([a-zA-Z])(/|$)(.*)", p)  # Git Bash / WSL style /c/Users -> c:/Users
     if m:
         p = f"{m.group(1)}:/{m.group(3)}"
     if not re.match(r"^[a-zA-Z]:", p):
+        if p.startswith("//"):           # network folder //server/share: tidied as text, never contacted (slow)
+            return "/" + posixpath.normpath(p[1:]).lower()
         if p.startswith("/"):            # other POSIX root paths (/usr, /etc): not a Windows place
             return "/" + p.strip("/").lower()
         p = os.path.join(cwd, p)
@@ -210,9 +235,36 @@ def name_matches(name, patterns):
 #  Splitting a command line into pieces
 # ---------------------------------------------------------------------------------------------------------------------
 #  A single command line can run several commands, joined by ; && || or | (a "pipe" passes one command's output to the
-#  next). The guard looks at each part separately. "Words" are the individual arguments of a command.
+#  next); a single & also separates commands (cmd, and "run in the background" in Bash). The guard looks at each part
+#  separately. "Words" are the individual arguments of a command.
 
-SEGMENT = re.compile(r"&&|\|\||[;|\n]")
+# A separator, a quote character, or neither. The & of 2>&1, >& and &> belongs to a redirection and is not a separator.
+_SEPARATOR = r"&&|\|\||[;|\n]|(?<![<>&])&(?![&>])"
+SEGMENT = re.compile(_SEPARATOR)
+_SEPARATOR_OR_QUOTE = re.compile(_SEPARATOR + r"|[\"']")
+
+
+def join_lines(cmd, powershell):
+    """Undo line continuations (a trailing backslash in Bash, a trailing backtick in PowerShell), so that a command
+    written over several lines is checked as the one command it is."""
+    return re.sub(r"`\r?\n" if powershell else r"\\\r?\n", " ", cmd)
+
+
+def split_command(cmd):
+    """The separate commands in a command line. Separators inside quotes don't count: in grep "a|b" file the | is part
+    of the search text. Quoted text is not ignored: check_shell() looks inside it as a possible nested command. If the
+    quotes don't pair up (an apostrophe in a heredoc or comment), every separator counts, so nothing can hide."""
+    parts, start, quote = [], 0, None
+    for m in _SEPARATOR_OR_QUOTE.finditer(cmd):
+        tok = m.group()
+        if tok in "\"'":
+            quote = tok if quote is None else None if quote == tok else quote
+        elif quote is None:
+            parts.append(cmd[start:m.start()])
+            start = m.end()
+    if quote:
+        return SEGMENT.split(cmd)
+    return parts + [cmd[start:]]
 
 
 def words(seg, posix=True):
@@ -228,15 +280,15 @@ def words(seg, posix=True):
 def path_candidates(seg):
     """Every piece of a command that could be a file or folder name. Quoted text is split further, so a path inside
     e.g. python -c "open('C:/x/y')" is found too. Over-collecting is fine: unrelated words simply match no rule."""
-    out = []
+    out = {}                                                # a dictionary keeps the order and drops repeats
     for w in words(seg):
         for piece in re.split(r"[\s;|&<>()=,\"'`]+", w):
             if piece.startswith("-") and ":" in piece:      # PowerShell -Path:C:\x
                 piece = piece.split(":", 1)[1]
-            piece = piece.rstrip(",")
-            if piece and not piece.startswith("-") and "://" not in piece:
-                out.append(piece)
-    return out[:300]
+            piece = piece.lstrip("@")                       # curl -d @file: the file's content is sent
+            if piece and not piece.startswith("-") and ("://" not in piece or piece.lower().startswith("file:")):
+                out[piece] = True
+    return list(out)
 
 
 def cd_target(seg):
@@ -307,6 +359,7 @@ def holds_private_key(path):
         return None
 
 
+@functools.lru_cache(maxsize=None)
 def secret_check(path, unknown_cert="ask"):
     """Rule B for one resolved path. unknown_cert: answer when a certificate-style file can't be inspected."""
     if not path:
@@ -350,7 +403,8 @@ _CFG_WORDS = [r"[/\\]+".join(re.escape(part) for part in re.split(r"[/\\]+", w.l
 CFG_TEXT = re.compile("|".join(_CFG_WORDS)) if _CFG_WORDS else None
 READ_ONLY_CMDS = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr",
                   "select-string", "sls", "ls", "dir", "get-childitem", "gci", "get-item", "gi", "test-path", "diff",
-                  "fc", "wc", "stat", "file", "realpath", "readlink", "get-filehash", "resolve-path", "echo"}
+                  "fc", "wc", "stat", "file", "realpath", "readlink", "get-filehash", "resolve-path", "echo",
+                  "dirname", "basename", "pwd", "cygpath"}
 READ_ONLY_GIT = {"diff", "log", "status", "show", "blame", "ls-files", "rev-parse"}
 
 
@@ -362,15 +416,23 @@ def is_config(path):
     return path_matches(path, CFG_PATHS) or name_matches(name, CFG_NAMES)
 
 
+# The start of a command inside another one: $( ... ) or <( ... ), up to the next bracket, or ` ... ` in Bash.
+_NESTED = re.compile(r"(?:[$<]\(|`(?=[^`]*`))\s*([^()`]*)")
+
+
 def read_only(seg):
-    """True if this command part only reads: a known read-only program and no output redirection (> or >>)."""
+    """True if this command part only reads: a known read-only program, no output redirection (> or >>), and no other
+    program started inside it with $( ... ): "echo $(rm file)" does more than echo."""
+    seg = re.sub(r"[0-9]?>&[0-9]|[0-9]>\s*(?:/dev/null|\$null|nul)\b", " ", seg, flags=re.I)  # 2>&1, 2>/dev/null
     w = words(seg)
     if not w or ">" in seg:
+        return False
+    if any(x and not x.startswith("$") and not read_only(x) for x in _NESTED.findall(seg)):
         return False
     prog = w[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
     if prog == "git":
         sub = next((x for x in w[1:] if not x.startswith("-")), "")
-        return sub.lower() in READ_ONLY_GIT
+        return sub.lower() in READ_ONLY_GIT and not any(x.startswith("--output") for x in w)   # --output writes a file
     return prog in READ_ONLY_CMDS
 
 
@@ -418,26 +480,52 @@ TEMP_ROOT = canon(TEMP)
 CLAUDE_TEMP = canon(os.path.join(TEMP, "claude"))
 
 
+# Words after which a new command starts within one part: if ...; then rm ..., if (...) { Remove-Item ... }, sudo rm ...
+STARTERS = {"then", "do", "else", "!", "&", "sudo", "command", "time", "nohup", "exec"}
+
+
 def recursive_targets(seg, powershell):
     """If this command part deletes recursively, return the list of targets (or ["."]), else None."""
-    toks = words(seg, not powershell)
-    toks = [t.rstrip(",") for t in toks]
-    while toks and (toks[0] in ("sudo", "command", "&") or re.match(r"^\w+=", toks[0])):
-        toks = toks[1:]
-    while len(toks) > 1 and toks[0].lower() in ("cmd", "cmd.exe") and toks[1].lower() in ("/c", "/k"):
-        toks = toks[2:]
+    toks = [t.rstrip(",") for t in words(seg, not powershell)]
+    out = []
+    for i, tok in enumerate(toks):
+        # Look only where a command can start: at the beginning, after a starter word, an opening bracket or a
+        # NAME=value setting.
+        if i:
+            before = toks[i - 1].lower()
+            if not (before in STARTERS or before.endswith(("{", "(")) or re.match(r"^\w+=", before)):
+                continue
+        rest = [re.sub(r"^[$({!]+", "", tok)] + toks[i + 1:]
+        while len(rest) > 1 and rest[0].lower() in ("cmd", "cmd.exe") and rest[1].lower() in ("/c", "/k"):
+            rest = rest[2:]
+        out += delete_targets(rest, powershell) or []
+    return out or None
+
+
+def delete_targets(toks, powershell):
+    """The targets of one command, given as words, if it is a recursive delete (["."] if it names none), else None."""
     if not toks:
         return None
     prog = toks[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
+    if prog not in PS_RM:
+        return None
+    args = []
+    for a in toks[1:]:
+        # The closing bracket of { ... } or ( ... ) ends the command; brackets that belong to a name stay.
+        bare = a if "(" in a or "{" in a else a.rstrip(")}")
+        if bare:
+            args.append(bare)
+        if bare != a:
+            break
     rec, targets, skip = False, [], False
     if prog == "rm" and not powershell:
-        for a in toks[1:]:
+        for a in args:
             if a == "--recursive" or re.match(r"^-[a-zA-Z]*[rR][a-zA-Z]*$", a):
                 rec = True
             elif not a.startswith("-"):
                 targets.append(a)
-    elif prog in PS_RM:
-        for a in toks[1:]:
+    else:
+        for a in args:
             al = a.lower()
             if skip:
                 skip = False
@@ -479,11 +567,12 @@ def delete_check(target, cwd, cwd_known):
 
 DANGEROUS = [  # (pattern on the lower-case command, decision, explanation shown to Claude and you)
     # git commit --no-verify / -n, git push --no-verify: run without the safety checks.
-    (r"\bgit\b[^;&|\n]*\s--no-verify\b", "deny", "git --no-verify skips git's safety checks (hooks)"),
+    # (git also accepts the shortened --no-veri; the optional quote covers "--no-verify".)
+    (r"\bgit\b[^;&|\n]*\s[\"']?--no-veri(f|fy)?\b", "deny", "git --no-verify skips git's safety checks (hooks)"),
     (r"\bgit\b[^;&|\n]*\scommit\b[^;&|\n]*\s-[a-z]*n[a-z]*\b", "deny",
      "git commit -n skips git's safety checks (hooks)"),
     # git -c core.hooksPath=... (one-off) or git config core.hooksPath ... (permanent) points git at other/no hooks.
-    (r"\bgit\b[^;&|\n]*\s(-c\s*|--config-env[= ])core\.hookspath", "deny",
+    (r"\bgit\b[^;&|\n]*\s[\"']?(-c\s*|--config-env[= ])[\"']?core\.hookspath", "deny",
      "overriding core.hooksPath switches off git's safety checks"),
     (r"\bgit\b[^;&|\n]*\sconfig\b[^;&|\n]*(--unset(-all)?\s+core\.hookspath|\score\.hookspath\s*[=\s]\s*[^\s;&|-])",
      "deny", "changing core.hooksPath switches off git's safety checks"),
@@ -494,6 +583,11 @@ DANGEROUS = [  # (pattern on the lower-case command, decision, explanation shown
      "deny", "download piped straight into a shell"),
     (r"\b(iex|invoke-expression)\s*\(?\s*(\(\s*)?(irm|iwr|invoke-restmethod|invoke-webrequest|new-object\s+(system\.)?net\.webclient)",
      "deny", "download executed with Invoke-Expression"),
+    # The same thing written as bash <(curl ...), sh -c "$(curl ...)" or [scriptblock]::Create((irm ...)).
+    (r"\b(sh|bash|zsh|eval|source)\s+(-\w+\s+)*[\"']?\s*[<$]\(\s*(curl|wget)\b", "deny",
+     "download executed by a shell"),
+    (r"\[scriptblock\]::create\(\s*\(?\s*(irm|iwr|invoke-restmethod|invoke-webrequest)\b", "deny",
+     "download executed as a script block"),
     # Wiping a disk.
     (r"(^|[\s;&|(])(format\s+[a-z]:|format-volume\b|clear-disk\b|initialize-disk\b|diskpart\b|mkfs(\.\w+)?\b)",
      "deny", "disk formatting"),
@@ -513,7 +607,8 @@ DANGEROUS = [  # (pattern on the lower-case command, decision, explanation shown
 # =====================================================================================================================
 #  "git commit" saves changes into the project's history; once pushed, a leaked key is public and hard to remove.
 #  When a command contains "git commit", the guard asks git which lines are about to be committed and looks for
-#  well-known key formats (private keys, AWS/GitHub/Anthropic/OpenAI/Slack/Google/Azure keys) and secret file names.
+#  well-known key formats (private keys, AWS/GitHub/GitLab/npm/
+#  Anthropic/OpenAI/Slack/Google/Stripe/Azure keys) and secret file names.
 #    - found:                                  deny
 #    - git couldn't be asked, timed out, or the content was too big to scan fully: ask (never silently "clean")
 #  This is an EARLY WARNING only: it guesses the content from the command text before the commit exists, and only
@@ -523,19 +618,25 @@ DANGEROUS = [  # (pattern on the lower-case command, decision, explanation shown
 
 SECRET_STRONG = [
     ("private key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY")),
-    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("AWS access key", re.compile(r"\bA(?:KI|SI)A[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{50,}")),
     ("Anthropic/OpenAI key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}")),
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("GitLab token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
+    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
+    ("Stripe live key", re.compile(r"\b[rs]k_live_[A-Za-z0-9]{20,}")),
     ("Azure storage key", re.compile(r"AccountKey=[A-Za-z0-9+/=]{40,}")),
 ]
 MAX_UNTRACKED, MAX_FILE, MAX_DIFF = 200, 1_000_000, 5_000_000
-GIT_BUDGET = 6.0  # seconds for all git calls together; the hook itself times out at 10 s
+# The hook is stopped after 10 seconds, which blocks the tool call. These two limits keep the total below that.
+CHECK_BUDGET = 3.0  # seconds for looking through the command text; when they run out you are asked
+GIT_BUDGET = 5.0    # seconds for all git calls together
+# How the changes are listed: added lines only, moved files in full, and no helper programs from the repository's settings
+DIFF_OPTS = ["-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"]
 # git options that take a value as the NEXT word (so that word is not mistaken for a file name)
-COMMIT_VALUE_OPTS = {"-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message",
-                     "--author", "--date", "-t", "--template", "--fixup", "--squash", "--cleanup", "-S",
-                     "--trailer", "--pathspec-from-file"}
+COMMIT_VALUE_OPTS = {"--message", "--file", "--reuse-message", "--reedit-message", "--author", "--date", "--template",
+                     "--fixup", "--squash", "--cleanup", "--trailer", "--pathspec-from-file"}
 GIT_GLOBAL_VALUE_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
 
@@ -543,12 +644,42 @@ class ScanIncomplete(Exception):
     """The scan couldn't cover everything; the message says why. Turns into "ask", never into "clean"."""
 
 
+def commits_worktree(args):
+    """True if a "git commit" with these arguments also saves changes that were not staged with "git add" first:
+    -a / --all, -p / --patch, or files named on the command line."""
+    k = 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if a == "--":
+            return k < len(args)
+        if a.startswith("--"):
+            name, has_value = a.split("=")[0], "=" in a
+            if name in ("--all", "--only", "--include", "--patch", "--interactive", "--pathspec-from-file"):
+                return True
+            if name in COMMIT_VALUE_OPTS and not has_value:
+                k += 1
+        elif a.startswith("-") and len(a) > 1:
+            # Short options can be joined: -am "text" is -a plus -m with the next word as its value.
+            for i, letter in enumerate(a[1:], 2):
+                if letter in "aoip":
+                    return True
+                if letter in "mFCct":                              # takes a value: the rest of the word, or the next one
+                    k += i == len(a)
+                    break
+                if letter in "Su":                                 # takes an optional value, only in the same word
+                    break
+        elif a:
+            return True
+    return False
+
+
 def git_commits(cmd, cwd, powershell, depth=0):
     """Find every 'git ... commit ...' in the command. Yields (repo_or_None, scan_worktree, scan_untracked).
     repo is None when the folder can't be worked out (it depends on a variable)."""
     here, known = cwd, True
     added = False
-    for seg in SEGMENT.split(cmd):
+    for seg in split_command(join_lines(cmd, powershell)):
         t = cd_target(seg)
         if t is not None:
             r = resolve(t, here)
@@ -568,43 +699,27 @@ def git_commits(cmd, cwd, powershell, depth=0):
                     continue
                 j += 2 if o.split("=")[0] in GIT_GLOBAL_VALUE_OPTS and "=" not in o else 1
             sub = w[j].lower() if j < len(w) else ""
-            if sub == "add":
+            if sub in ("add", "stage"):
                 added = True
-            if sub != "commit":
-                continue
-            args, pathspec, k = w[j + 1:], False, 0
-            flags = set()
-            while k < len(args):
-                a = args[k]
-                if a == "--":
-                    pathspec = pathspec or k + 1 < len(args)
-                    break
-                if a in COMMIT_VALUE_OPTS:
-                    k += 2
-                    continue
-                if a.startswith("-"):
-                    flags.add(a)
-                elif a:
-                    pathspec = True
-                k += 1
-            all_ = any(f in ("-a", "--all") or re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", f) for f in flags)
-            only = pathspec or any(f in ("-o", "--only", "-i", "--include") for f in flags)
-            yield (repo if ok else None), (added or all_ or only), added
+            elif sub == "commit":
+                yield (repo if ok else None), (added or commits_worktree(w[j + 1:])), added
         if depth < 2:                                             # commands nested in powershell -c "..." etc.
             for tok in w:
-                if " " in tok.strip():
+                if " " in tok.strip() and "commit" in tok.lower():
                     yield from git_commits(tok, here, powershell, depth + 1)
                     yield from git_commits(tok, here, not powershell, depth + 1)
 
 
 def git_out(repo, deadline, *args):
-    """Run git in repo and return its output, within the time left until deadline. Any failure = ScanIncomplete."""
+    """Run git in repo and return its output, within the time left until deadline. Any failure = ScanIncomplete.
+    File names are returned unescaped, and the repository's own settings can't make git start a helper program."""
+    import subprocess   # loaded only here: it is slow to load, and most calls are not commits
     left = deadline - time.monotonic()
     if left <= 0.2:
         raise ScanIncomplete("ran out of time asking git")
     try:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=left)
+        r = subprocess.run(["git", "-c", "core.quotePath=off", "-c", "core.fsmonitor=false", "-C", repo, *args],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=left)
     except subprocess.TimeoutExpired:
         raise ScanIncomplete("git took too long")
     except OSError as e:
@@ -634,22 +749,27 @@ def commit_scan(cmd, cwd, powershell):
             problems.append("can't tell which repository the commit runs in")
             continue
         try:
-            diff = git_out(repo, deadline, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff")
+            diff = git_out(repo, deadline, "diff", "--cached", *DIFF_OPTS)
             if worktree:       # files staged by the same command, commit -a, or commit <files>/--only
-                diff += git_out(repo, deadline, "diff", "-U0", "--no-color", "--no-ext-diff")
+                diff += git_out(repo, deadline, "diff", *DIFF_OPTS)
             if len(diff) > MAX_DIFF:
                 problems.append(f"changes too large to scan fully (over {MAX_DIFF:,} characters)")
-            fname = "?"
-            for ln in diff[:MAX_DIFF].splitlines():
+            # Split at real line ends only: splitlines() also splits at rare characters such as a form feed, and the
+            # rest of such a line would lose its "+" and be skipped.
+            fname, added = "?", {}
+            for ln in diff[:MAX_DIFF].split("\n"):
+                if ln.startswith("+"):
+                    added.setdefault(fname, []).append(ln)
                 if ln.startswith("+++ "):
-                    fname = ln[6:] if ln.startswith("+++ b/") else ln[4:]
+                    fname = ln[4:].strip().strip('"').removeprefix("b/")
                     r = secret_check(canon(os.path.join(repo, fname)), unknown_cert=None)
                     if r and r[0] == "deny":
                         found.add(f"{fname} (secrets file)")
-                elif ln.startswith("+"):
-                    scan_text(ln, fname, found)
+            for f, lines in added.items():
+                scan_text("\n".join(lines), f, found)
             if untracked:      # new files that "git add" in the same command will pick up
-                files = git_out(repo, deadline, "ls-files", "--others", "--exclude-standard").splitlines()
+                files = git_out(repo, deadline, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+                files = [f for f in files if f and not f.endswith("/")]   # "name/" = another repository inside this one
                 if len(files) > MAX_UNTRACKED:
                     problems.append(f"{len(files)} new files; only the first {MAX_UNTRACKED} were scanned")
                 for f in files[:MAX_UNTRACKED]:
@@ -682,11 +802,16 @@ def commit_scan(cmd, cwd, powershell):
 #  Putting it together
 # =====================================================================================================================
 
-def check_shell(cmd, cwd, powershell, depth=0):
-    """All checks for a shell command (Bash or PowerShell). Returns a list of (decision, reason)."""
+def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None):
+    """All checks for a shell command (Bash or PowerShell). Returns a list of (decision, reason).
+    depth, seen and deadline are for the calls this function makes to itself for quoted commands: how deep it is, which
+    pieces were already checked, and when to stop looking."""
     results = []
-    low = cmd.lower()
+    seen = set() if seen is None else seen
+    deadline = deadline or time.monotonic() + CHECK_BUDGET
+    cmd = join_lines(cmd, powershell)
     if depth == 0:
+        low = cmd.lower()
         name = protected_text(cmd)
         if name:
             results.append(("deny", f"command mentions the private folder {name}"))
@@ -694,11 +819,17 @@ def check_shell(cmd, cwd, powershell, depth=0):
             if re.search(rx, low):
                 results.append((dec, why))
     here, known = cwd, True
-    for seg in SEGMENT.split(cmd):
-        t = cd_target(seg)
+    # At the deepest level quoted text isn't opened any further, so there every separator counts, quoted or not.
+    for seg in (split_command(cmd) if depth < 2 else SEGMENT.split(cmd)):
+        if time.monotonic() > deadline:
+            results.append(("ask", "this command is too long to check completely"))
+            break
+        t, moved = cd_target(seg), False
         if t is not None:
             r = resolve(t, here)
             here, known = (r, True) if r else (here, False)
+            # Only entering a folder changes nothing; what runs there next is checked with that folder as "here".
+            moved = bool(r) and not re.search(r"[>(`]", seg)
         # A/B/C: look at every word that could be a path, resolved against the current folder at that point.
         paths = [p for p in (resolve(c, here) for c in path_candidates(seg)) if p]
         if t is None:
@@ -718,18 +849,23 @@ def check_shell(cmd, cwd, powershell, depth=0):
             cfg_seg = seg.replace(cs, " ", 1).lower()
             skip = resolve(cs, here)
             cfg_paths = [p for p in paths if p != skip]
-        if not read_only(seg) and (any(is_config(p) for p in cfg_paths) or (CFG_TEXT and CFG_TEXT.search(cfg_seg))):
+        if (not moved and (any(is_config(p) for p in cfg_paths) or (CFG_TEXT and CFG_TEXT.search(cfg_seg)))
+                and not read_only(seg)):
             results.append(("ask", "command may change Claude settings, hook scripts or git hooks"))
         # D: recursive deletes
         tg = recursive_targets(seg, powershell)
         if tg:
             results += [r for r in (delete_check(x, here, known) for x in tg) if r]
-        # Nested shells: powershell -c "...", bash -c '...', cmd /c "..."
+        # Nested shells: powershell -c "...", bash -c '...', cmd /c "...". Which shell will read the text is not known,
+        # so it is checked as both.
         if depth < 2:
             for w in words(seg, not powershell):
-                if " " in w.strip():
-                    results += check_shell(w, here, powershell, depth + 1)
-                    results += check_shell(w, here, not powershell, depth + 1)
+                if " " not in w.strip():
+                    continue
+                for ps in (powershell, not powershell):
+                    if (w, here, ps) not in seen:
+                        seen.add((w, here, ps))
+                        results += check_shell(w, here, ps, depth + 1, seen, deadline)
     return results
 
 
@@ -741,7 +877,7 @@ def decide(d):
     if tool in ("Bash", "PowerShell"):
         cmd = ti.get("command") or ""
         results += check_shell(cmd, cwd, tool == "PowerShell")
-        if re.search(r"\bgit\b[\s\S]*\bcommit\b", cmd, re.I):
+        if "git" in cmd.lower() and "commit" in cmd.lower():
             r = commit_scan(cmd, cwd, tool == "PowerShell")
             if r:
                 results.append(r)
@@ -752,8 +888,9 @@ def decide(d):
             v = ti.get(key)
             if not isinstance(v, str) or not v or (key == "pattern" and tool == "Grep"):  # Grep pattern = search text
                 continue
-            if protected_text(v):
-                results.append(("deny", f"private folder {protected_text(v)}"))
+            name = protected_text(v)
+            if name:
+                results.append(("deny", f"private folder {name}"))
             p = resolve(v, cwd)
             if not p:
                 continue
@@ -804,12 +941,11 @@ def main():
     """Read the hook input, decide, print the answer for Claude Code, then write the decision to the log."""
     d, r = {}, None
     try:
-        d = json.load(sys.stdin)
-        if not isinstance(d, dict):
-            raise ValueError("hook input is not a JSON object")
+        d = hooklib.read_hook_input()
         r = decide(d)
     except Exception as e:  # a bug in this script must never silently allow: ask the human instead
-        r = ("ask", f"guard.py internal error ({type(e).__name__}: {e}); please judge this call yourself")
+        r = ("ask", "the guard ran into a problem and could not check this call, so please judge it yourself "
+                    f"(details: {type(e).__name__}: {e})")
     if r:
         # The answer is printed first, so a slow log write can never delay it past the hook's timeout.
         # The symbol makes guard prompts easy to tell apart from Claude Code's own permission prompts.
@@ -824,7 +960,8 @@ def main():
             ti = d.get("tool_input") or {}
             what = ti.get("command") or ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ti
             hooklib.append_log([d.get("session_id", ""), r[0].upper(), d.get("tool_name", ""), d.get("cwd", ""),
-                                hooklib.redact(str(what))[:2000], d.get("tool_use_id", ""), "# " + r[1]])
+                                hooklib.redact(str(what))[:2000], d.get("tool_use_id", ""),
+                                "# " + hooklib.redact(r[1])])
         except Exception:
             pass  # the log is diagnostic only; a failed write must not change the decision
     sys.exit(0)

@@ -7,12 +7,14 @@ if ([Environment]::GetEnvironmentVariable('CLI_SOUND', 'User') -in 'on', 'alerts
     $stamp = Join-Path $env:TEMP 'claude-permission-sound.stamp'
     # A mutex makes the check-and-write atomic when several hooks start at the same moment.
     $mutex = New-Object System.Threading.Mutex($false, 'Local\ClaudePermissionSound')
-    [void]$mutex.WaitOne(3000)
-    $last = if (Test-Path $stamp) { (Get-Item $stamp).LastWriteTimeUtc } else { [datetime]::MinValue }
-    $play = ([datetime]::UtcNow - $last).TotalSeconds -ge 3
-    if ($play) { Set-Content $stamp '' -NoNewline }
-    $mutex.ReleaseMutex()
-    if ($play) {
-        (New-Object System.Media.SoundPlayer (Join-Path $PSScriptRoot '..\sounds\i-swear-i-will-not-kill-anyone.wav')).PlaySync()
+    # "Abandoned" means another hook was stopped while holding the mutex: it is ours now, so carry on.
+    $owned = try { $mutex.WaitOne(3000) } catch [System.Threading.AbandonedMutexException] { $true }
+    try {
+        $last = if (Test-Path $stamp) { (Get-Item $stamp).LastWriteTimeUtc } else { [datetime]::MinValue }
+        $play = ([datetime]::UtcNow - $last).TotalSeconds -ge 3
+        if ($play) { Set-Content $stamp '' -NoNewline }
+    } finally {
+        if ($owned) { $mutex.ReleaseMutex() }
     }
+    if ($play) { & "$PSScriptRoot\playSound.ps1" i-swear-i-will-not-kill-anyone.wav -Critical }
 }

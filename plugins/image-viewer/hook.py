@@ -64,7 +64,7 @@ def show(path: Path, number: str) -> None:
     """Add one image via show_image.py (its own interpreter run, with user site-packages for Pillow)."""
     try:
         r = subprocess.run([sys.executable, str(SHOW), str(path), "--source", "user", "--name", f"Pasted_{int(number)}{path.suffix.lower()}"],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=55)
         lines = (r.stdout or r.stderr).strip().splitlines()
         log(f"paste {path.name}: {lines[-1] if lines else r.returncode}")
     except (OSError, subprocess.SubprocessError) as exc:
@@ -72,9 +72,12 @@ def show(path: Path, number: str) -> None:
 
 
 def main() -> None:
+    """Read the submitted prompt and show every image it says was pasted."""
     # The hook payload arrives as JSON on stdin; only the prompt text and session id are used.
+    # It is UTF-8, which Python on Windows would not assume: prompts in some languages then
+    # failed to decode and their images were never shown.
     try:
-        data = json.load(sys.stdin)
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     except (ValueError, OSError):
         return
     if not isinstance(data, dict) or data.get("hook_event_name") != "UserPromptSubmit":

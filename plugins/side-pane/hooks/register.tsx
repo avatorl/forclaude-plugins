@@ -1,6 +1,6 @@
-// side-pane: a live side pane for Claude Code with three tabs (Audit, Changes,
-// Agents). This hooks module owns the data and the tab lifecycle; audit.tsx and
-// files.tsx are the surface modules that draw the interactive lists.
+// side-pane: a live side pane for Claude Code with four tabs (Files, Git, Agents,
+// Audit). This hooks module owns the data, opens and closes the tabs, and does what
+// the keys ask for; files.tsx (Files and Git) and audit.tsx draw the lists.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -11,11 +11,10 @@ const AUDIT = 'audit'
 const FILES = 'files'
 const GIT = 'git'
 const AGENTS = 'agents'
-// Tab order: Files, Git, Agents, Audit.
 const TABS = [FILES, GIT, AGENTS, AUDIT]
 const BG = '#000000'
 
-// Persisted lists behind the Changes and Agents tabs.
+// Saved lists behind the Changes view and the Agents tab.
 const files = atom({ plugin: 'side-pane', key: 'files' } as const, [], {
   shape: 'files-1',
 })
@@ -48,23 +47,31 @@ const COMMIT_PROMPT =
 // is the session's folder; the person can go down into subfolders and back up, but
 // never above the session's folder.
 let explorerPath = ''
-// The Markdown file the Explorer is showing in place of its list (set by `v`), or null.
+// The file or diff shown in place of a tab's list (set by `v` and `d`), or null.
 let viewDoc: { tab: 'files' | 'git'; name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string } | null = null
-// Largest file `v` will read; a bigger one is cut here.
+// Most of a file (in bytes) or a diff (in characters) that the viewer shows; the rest is cut.
 const VIEW_MAX = 200_000
 const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
 const joinDir = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, '')}${/^[A-Za-z]:/.test(dir) ? '\\' : '/'}${name}`
 const parentDir = (dir: string) => dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')
+// True when `dir` is `root` or a folder below it ("D:\\proj2" is not inside "D:\\proj").
+const insideDir = (dir: string, root: string) =>
+  sameDir(dir, root) || dir.replace(/\\/g, '/').toLowerCase().startsWith(root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() + '/')
+
+// WARNING: cmd.exe, needed for its `start` command, gives & | < > ^ and % a meaning of
+// their own, so a folder named "x&calc" could run a program. A value with a space is
+// passed in quotes, which makes all of these harmless except %.
+const safeForCmd = (s: string) => !/[%"\r\n]/.test(s) && (/\s/.test(s) || !/[&|<>^]/.test(s))
 
 // Opens a folder in Total Commander (a new tab in the running window) when it is
 // installed, else in Windows Explorer. Given a file's path (isFile), it opens the
 // file's folder with the cursor on that file. `start` hands the program over and returns
 // at once: waiting for Total Commander would hold the call until it closes, and the
 // call's time limit would then end the program. TOTALCMD_PATH in the environment
-// names another install location.
+// names another install location. A path that cmd.exe could misread goes to Explorer.
 const openFolder = async ($: any, path: string, isFile = false): Promise<void> => {
   const tc = (await $.env.get('TOTALCMD_PATH')) || 'C:\\Program Files\\totalcmd\\TOTALCMD64.EXE'
-  if (await $.fs.exists(tc).catch(() => false)) {
+  if (safeForCmd(tc) && safeForCmd(`/L=${path}`) && (await $.fs.exists(tc).catch(() => false))) {
     await $.process.run(['cmd.exe', '/c', 'start', '', tc, '/O', '/T', `/L=${path}`]).catch(() => undefined)
   } else {
     await $.process.run(['explorer.exe', ...(isFile ? [`/select,${path}`] : [path])]).catch(() => undefined)
@@ -101,6 +108,9 @@ const ago = (ms: number) => {
 const clean = (s: unknown): string =>
   typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim() : ''
 
+// The same for a whole document (a viewed file, a diff, a summary): line breaks and tabs stay.
+const cleanDoc = (s: string): string => s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ' ')
+
 // Fit a string to `max` columns, ending with an ellipsis when it is cut.
 const clipEnd = (s: string, max: number) =>
   max <= 0 ? '' : s.length <= max ? s : max === 1 ? '…' : s.slice(0, max - 1) + '…'
@@ -117,6 +127,25 @@ const split = (path: string) => {
 // a file Claude wrote is never run by a key press.
 const OPENABLE =
   /\.(md|markdown|txt|log|csv|tsv|json|jsonc|yaml|yml|toml|ini|cfg|conf|xml|ts|tsx|jsx|mjs|cjs|css|scss|less|sql|dax|tmdl|pq|m|cs|java|go|rs|c|h|cpp|hpp|kt|swift|rb|php|r|ipynb|png|jpg|jpeg|gif|webp|bmp|ico|pdf|docx|xlsx|pptx)$/i
+
+// Opens a file by that rule: with its default program, or shown selected in Explorer.
+const openFile = async ($: any, path: string): Promise<void> => {
+  await $.process.run(['explorer.exe', OPENABLE.test(path) ? path : `/select,${path}`]).catch(() => undefined)
+}
+
+// The start of a text file, at most VIEW_MAX bytes. undefined when it cannot be read.
+const readStart = async ($: any, path: string): Promise<{ text: string; isCut: boolean } | undefined> => {
+  try {
+    const { size } = await $.fs.stat(path)
+    const text = await $.fs.read(path, { offset: 0, length: Math.min(size, VIEW_MAX) })
+    return typeof text === 'string' ? { text, isCut: size > VIEW_MAX } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// A NUL character near the start means the file is not text.
+const isBinary = (text: string) => text.slice(0, 8000).includes('\u0000')
 
 // Number of lines in a string (0 for an empty or missing one).
 const lines = (s: unknown) => (typeof s === 'string' && s.length > 0 ? s.split('\n').length : 0)
@@ -183,7 +212,7 @@ const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [FILES]: 'Files', [GI
 
 type CanClose = { ui: { close: (a: { id: string }) => Promise<void> } }
 
-// Opens the three tabs and answers whether the pane was actually drawn. The engine
+// Opens the four tabs and answers whether the pane was actually drawn. The engine
 // can accept an open and still not draw it (no room, or no screen attached), so
 // the caller should say so instead of claiming it opened.
 const openPanes = async ($: CanOpen & CanClose, focusId: string = FILES) => {
@@ -217,8 +246,8 @@ const tabFor = (text: string): string => {
   return FILES
 }
 
-// Audit tab: reads the audit log written by ~/.claude/hooks/audit.py and
-// guard.py, one file per session: ~/.claude/audit/YYYY-MM/<session id>.log, one
+// Audit tab: reads the audit log written by the guard-and-audit plugin (audit.py
+// and guard.py), one file per session: ~/.claude/audit/YYYY-MM/<session id>.log, one
 // tab-separated line per action: time, session id, ok|FAIL|DENY|ASK, tool,
 // folder, command or file, tool_use_id, and for guard lines "# reason".
 type AuditEvent = { time: string; status: 'FAIL' | 'DENY' | 'ASK'; tool: string; what: string; why: string }
@@ -284,9 +313,16 @@ const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
   return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
 }
 
-// The Git tab: what `git status` reports in the session's folder.
-// It is read only when the person switches to that view (the Files client posts
-// { git: true }), never on a timer. null = not asked yet.
+// Every git call that only reads starts like this: it takes no lock that could make the
+// person's own git command fail, and the repository's settings cannot make it start a
+// file-watching program.
+const GIT_READ = ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false']
+// A diff that never runs the repository's own diff or text-conversion programs.
+const GIT_DIFF = [...GIT_READ, 'diff', 'HEAD', '--no-ext-diff', '--no-textconv']
+
+// The Git tab: what `git status` reports in the session's folder. It is read when the
+// tab is first drawn, on `r` ({ git: true }) and after a commit, never on a timer.
+// null = not read yet.
 type GitRow = { path: string; kind: 'new' | 'edited'; added: number; removed: number }
 let gitRows: GitRow[] | null = null
 let gitNote = ''
@@ -309,26 +345,10 @@ let summaryBusy = false
 const SECRET_NAMES = /(^|[\\/])(\.env(\..*)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12|jks|keystore|kdbx|ppk)|.*(credential|secret|token|password).*)$/i
 // The same idea as git pathspecs, so the secret files never appear in the diff.
 const SECRET_PATHSPECS = [
-  ':(exclude,glob)**/.env*',
-  ':(exclude,glob)**/.npmrc',
-  ':(exclude,glob)**/.netrc',
-  ':(exclude,glob)**/id_rsa*',
-  ':(exclude,glob)**/id_dsa*',
-  ':(exclude,glob)**/id_ecdsa*',
-  ':(exclude,glob)**/id_ed25519*',
-  ':(exclude,glob)**/*.pem',
-  ':(exclude,glob)**/*.key',
-  ':(exclude,glob)**/*.pfx',
-  ':(exclude,glob)**/*.p12',
-  ':(exclude,glob)**/*.jks',
-  ':(exclude,glob)**/*.keystore',
-  ':(exclude,glob)**/*.kdbx',
-  ':(exclude,glob)**/*.ppk',
-  ':(exclude,icase,glob)**/*credential*',
-  ':(exclude,icase,glob)**/*secret*',
-  ':(exclude,icase,glob)**/*token*',
-  ':(exclude,icase,glob)**/*password*',
-]
+  '.env*', '.npmrc', '.netrc', '.pgpass', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
+  '*.pem', '*.key', '*.pfx', '*.p12', '*.jks', '*.keystore', '*.kdbx', '*.ppk',
+  '*credential*', '*secret*', '*token*', '*password*',
+].map(name => `:(top,exclude,icase,glob)**/${name}`)
 const SUMMARY_MAX = 40000
 const summarise = async ($: any): Promise<void> => {
   summaryBusy = true
@@ -336,11 +356,12 @@ const summarise = async ($: any): Promise<void> => {
   $.ui.invalidate('ui.render')
   try {
     // ':/' is the whole repository; the excludes then drop the secret-looking files.
-    const diff = await $.process.run(['git', 'diff', 'HEAD', '--no-ext-diff', '--no-textconv', '--', ':/', ...SECRET_PATHSPECS])
-    const st = await $.process.run(['git', 'status', '--porcelain=v1', '--untracked-files=all'])
+    const diff = await $.process.run([...GIT_DIFF, '--', ':/', ...SECRET_PATHSPECS])
+    // -z: names come unquoted, so a name with a space or an accent is still recognised below.
+    const st = await $.process.run([...GIT_READ, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'])
     const changes = String(diff.stdout).slice(0, SUMMARY_MAX)
     // Status lines are "XY path": drop the ones whose file looks like a secret.
-    const lines = String(st.stdout).split('\n').filter(l => l.length > 3)
+    const lines = String(st.stdout).split('\0').filter(l => l.length > 3)
     const kept = lines.filter(l => !SECRET_NAMES.test(l.slice(3)))
     const skipped = lines.length - kept.length
     const names = kept.join('\n').slice(0, 4000)
@@ -355,7 +376,7 @@ const summarise = async ($: any): Promise<void> => {
           'No preamble. New untracked files appear only in the status list.\n\nSTATUS:\n' + names + '\n\nDIFF:\n' + changes,
         maxTokens: 400,
       })
-      summaryText = asked.isAnswered ? asked.text.trim() : 'The summary could not be made (the model did not answer). Press r to try again.'
+      summaryText = asked.isAnswered ? cleanDoc(asked.text).trim() : 'The summary could not be made (the model did not answer). Press r to try again.'
       // Say so when files were kept out, so the person knows the summary is partial.
       if (asked.isAnswered && skipped > 0) summaryText += `\n\n(${skipped} file${skipped === 1 ? '' : 's'} that look like secrets were left out.)`
     }
@@ -366,9 +387,10 @@ const summarise = async ($: any): Promise<void> => {
   $.ui.invalidate('ui.render')
 }
 
+// Reads the Git tab's list again: the changed files and, for tracked ones, their line counts.
 const loadGit = async ($: any): Promise<void> => {
   try {
-    const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'])
+    const top = await $.process.run([...GIT_READ, 'rev-parse', '--show-toplevel'])
     if (top.exitCode !== 0) {
       gitRows = []
       gitNote = 'This folder is not a git repository'
@@ -379,9 +401,9 @@ const loadGit = async ($: any): Promise<void> => {
     const root = String(top.stdout).trim()
     const winPath = (rel: string) => (/^[A-Za-z]:/.test(root) ? `${root}/${rel}`.replace(/\//g, '\\') : `${root}/${rel}`)
     // -z: paths are NUL-separated and never quoted; untracked files are listed one by one.
-    const st = await $.process.run(['git', 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    const st = await $.process.run([...GIT_READ, 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
     // Line counts for tracked changes (untracked files have none).
-    const nu = await $.process.run(['git', 'diff', 'HEAD', '--numstat', '-z']).catch(() => ({ exitCode: 1, stdout: '' }))
+    const nu = await $.process.run([...GIT_DIFF, '--numstat', '-z']).catch(() => ({ exitCode: 1, stdout: '' }))
     const counts = new Map<string, [number, number]>()
     if (nu.exitCode === 0) {
       const parts = String(nu.stdout).split('\0')
@@ -498,7 +520,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // /side-pane [audit|changes|agents|close]
+  // /side-pane [files|git|agents|audit|close]
   on('command.run', { command: 'side-pane' }, async ($, e) => {
     if (wantsClose(e.args)) {
       await closePanes($)
@@ -583,18 +605,6 @@ export const register: Register = on => {
     // Running agents first (each group keeps its order).
     const sorted = [...list.filter(a => a.status === 'running'), ...list.filter(a => a.status !== 'running')]
     const running = sorted.filter(a => a.status === 'running').length
-    const rows = sorted.map(a => ({
-      id: a.id,
-      agentId: a.agentId,
-      running: a.status === 'running',
-      status: a.status === 'running' ? '● running' : a.status === 'done' ? '✔ done' : `✘ ${a.status}`,
-      color: a.status === 'running' ? '#ffd43b' : a.status === 'done' ? 'green' : '#ff6b6b',
-      type: a.type,
-      model: a.shownModel ? a.shownModel.replace(/^claude-/, '') : '',
-      // No duration for a finished run whose end is not known.
-      dur: a.status === 'running' || a.end !== undefined ? ago((a.end ?? Date.now()) - a.startedAt) : '',
-      description: a.description,
-    }))
     const { Box, Text, Button } = $.ui.resolve(e)
     // Usable columns: the pane body, less 4 so a full row never reaches the edge
     // or the scrollbar and wraps.
@@ -656,7 +666,7 @@ export const register: Register = on => {
           })}
         </Box>
         <Text color="#5c5c5c">
-          {sorted.length === 0 ? '' : `${sorted.length} agents · ${running} running · click, Tab+Enter or digit to open`}
+          {sorted.length === 0 ? '' : `${sorted.length} ${sorted.length === 1 ? 'agent' : 'agents'} · ${running} running · click, Tab+Enter or digit to open`}
         </Text>
       </Box>
     )
@@ -703,23 +713,21 @@ export const register: Register = on => {
     return ran
   })
 
-  // The Files client posts { open: path } on Enter. Only a path in the list is
-  // acted on; see OPENABLE for which files open and which are only shown.
+  // What the keys in the Files and Git lists ask for (files.tsx posts one of these).
+  // Every name or path is checked against a list this module made itself, so a message
+  // cannot name an arbitrary file.
   on('ui.message', async ($, e, next) => {
-    // Both the Changes and the Git tab draw the same list module.
+    // The Files and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
     const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
-    // The person pressed `i` in the Git view of a folder that is not a repository.
-    // WARNING: git init creates a .git folder in the session's folder. It runs only
-    // after git itself has just said there is no repository here, so it never
-    // re-initialises an existing one.
-    // `c` in the Git view: a helper agent on haiku commits the changes. The
-    // person's permission settings apply to it as to any agent. It is listed on the
-    // Agents tab, and the Git view is read again when it finishes.
+    // `s` in the Git tab: have the changes summarised (see summarise above).
     if (fromList && data?.summary === true) {
       if (!summaryBusy) void summarise($)
       return {}
     }
+    // `c` in the Git tab: a helper agent on haiku commits the changes. The
+    // person's permission settings apply to it as to any agent. It is listed on the
+    // Agents tab, and the Git tab is read again when it finishes.
     if (fromList && data?.commit === true) {
       if (commitRunning) {
         $.ui.toast('A commit is already running.')
@@ -738,6 +746,7 @@ export const register: Register = on => {
       }
       const runId = `${Date.now()}-${runCounter++}`
       const agentId = started.agentId
+      watching = true // so the Agents tab keeps its run time current
       await update($, agents, l =>
         [{ id: runId, type: 'commit', description: COMMIT_DESC, status: 'running' as const, model: 'haiku', agentId, startedAt: Date.now() }, ...l].slice(0, MAX_AGENTS),
       )
@@ -746,12 +755,18 @@ export const register: Register = on => {
       // ended, read git again and tell the person.
       const startedAt = Date.now()
       const timer = $.clock.every(2000, async () => {
-        const live: any[] = await $.agent.list().catch(() => [])
-        const info = live.find(i => i.id === agentId)
+        // No answer to the question "who is running" is not the same as "it has finished".
+        const live: any[] | undefined = await $.agent.list().catch(() => undefined)
+        const info = live?.find(i => i.id === agentId)
         const over = Date.now() - startedAt > 5 * 60 * 1000
-        if (info?.taskStatus === 'running' && !over) return
+        const unfinished = !live || info?.taskStatus === 'running'
+        if (unfinished && !over) return
         timer.cancel()
         commitRunning = false
+        if (unfinished) {
+          $.ui.toast('The commit is taking more than 5 minutes. Check the Agents tab, then press r in the Git tab.')
+          return
+        }
         const failed = info?.taskStatus === 'failed' || info?.taskStatus === 'killed'
         const now = Date.now()
         await update($, agents, l =>
@@ -763,6 +778,10 @@ export const register: Register = on => {
       })
       return {}
     }
+    // `i` in the Git tab, offered when the folder is not in a repository.
+    // WARNING: git init creates a .git folder in the session's folder. It runs only
+    // after git itself has just said there is no repository here, so it never
+    // re-initialises an existing one.
     if (fromList && data?.gitInit === true) {
       await loadGit($)
       if (gitNotRepo) {
@@ -774,25 +793,18 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
+    // `r` in the Git tab: read git again.
     if (fromList && data?.git === true) {
       await loadGit($)
       $.ui.invalidate('ui.render')
       return {}
     }
+    // Enter on a Changes or Git row: open the file.
     if (fromList && typeof data?.open === 'string') {
-      const path = data.open
-      // Only a path that one of the lists shows is acted on: Claude's changed files
-      // (Files tab) or the git list (Git tab).
-      const known = (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
-      if (known) {
-        const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
-        await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
-      }
+      if (await isListed($, data.open)) await openFile($, data.open)
       return {}
     }
-    // `v` on a .md file in the Explorer: read it so the client can show it formatted.
-    // Only a .md file that is really in the folder being shown is read (the name is
-    // matched against a fresh listing), and at most VIEW_MAX characters of it.
+    // The viewer was closed: show the list again.
     if (fromList && data?.viewClose === true) {
       viewDoc = null
       $.ui.invalidate('ui.render')
@@ -822,13 +834,12 @@ export const register: Register = on => {
         name = clean(split(path).name)
       }
       if (path) {
-        const size: number = await $.fs.stat(path).then((s: { size: number }) => s.size, () => -1)
-        const text: string | undefined = size < 0 ? undefined : await $.fs.read(path, { offset: 0, length: Math.min(size, VIEW_MAX + 1) }).catch(() => undefined)
-        if (typeof text !== 'string') $.ui.toast('That file could not be read.')
-        else if (text.slice(0, 8000).includes('\u0000')) $.ui.toast(`${name} looks like a binary file, so it cannot be shown here.`)
+        const doc = await readStart($, path)
+        if (!doc) $.ui.toast(`${name} could not be read. It may have been deleted or be in use by another program.`)
+        else if (isBinary(doc.text)) $.ui.toast(`${name} looks like a binary file, so it cannot be shown here.`)
         else {
           const ext = extOf(name)
-          viewDoc = { tab, name, ext, kind: ext === 'md' || ext === 'markdown' ? 'md' : 'text', text: text.length > VIEW_MAX ? text.slice(0, VIEW_MAX) + '\n\n…(file cut here)' : text }
+          viewDoc = { tab, name, ext, kind: ext === 'md' || ext === 'markdown' ? 'md' : 'text', text: cleanDoc(doc.text) + (doc.isCut ? '\n\n…(file cut here)' : '') }
         }
       }
       $.ui.invalidate('ui.render')
@@ -842,21 +853,20 @@ export const register: Register = on => {
       const path = data.diffPath
       if (await isListed($, path)) {
         const name = clean(split(path).name)
-        const ran = await $.process.run(['git', 'diff', 'HEAD', '--no-ext-diff', '--no-textconv', '--', path]).catch(() => undefined)
+        const ran = await $.process.run([...GIT_DIFF, '--', path]).catch(() => undefined)
         let text = ''
         if (!ran || ran.exitCode !== 0) {
           $.ui.toast('Git could not show a diff for this file (is the folder a git repository?).')
         } else {
           text = String(ran.stdout)
           if (!text.trim()) {
-            const size: number = await $.fs.stat(path).then((s: { size: number }) => s.size, () => -1)
-            const whole: string | undefined = size < 0 ? undefined : await $.fs.read(path, { offset: 0, length: Math.min(size, VIEW_MAX) }).catch(() => undefined)
-            const tracked = await $.process.run(['git', 'ls-files', '--error-unmatch', '--', path]).catch(() => undefined)
-            if (typeof whole === 'string' && tracked && tracked.exitCode !== 0 && !whole.slice(0, 8000).includes('\u0000'))
-              text = `New file (not tracked by git yet): ${name}\n` + whole.split('\n').map(l => `+${l}`).join('\n')
+            const whole = await readStart($, path)
+            const tracked = await $.process.run([...GIT_READ, 'ls-files', '--error-unmatch', '--', path]).catch(() => undefined)
+            if (whole && tracked && tracked.exitCode !== 0 && !isBinary(whole.text))
+              text = `New file (not tracked by git yet): ${name}\n` + whole.text.split('\n').map(l => `+${l}`).join('\n') + (whole.isCut ? '\n…(file cut here)' : '')
             else text = 'No differences from the last commit.'
           }
-          viewDoc = { tab, name: `${name} (diff)`, ext: 'diff', kind: 'diff', text: text.length > VIEW_MAX ? text.slice(0, VIEW_MAX) + '\n…(diff cut here)' : text }
+          viewDoc = { tab, name: `${name} (diff)`, ext: 'diff', kind: 'diff', text: cleanDoc(text.slice(0, VIEW_MAX)) + (text.length > VIEW_MAX ? '\n…(diff cut here)' : '') }
         }
       }
       $.ui.invalidate('ui.render')
@@ -891,7 +901,10 @@ export const register: Register = on => {
       const here = explorerPath || root
       if (root) {
         if (data.cdUp === true) {
-          if (!sameDir(here, root)) explorerPath = parentDir(here)
+          // Back at the top, use the session folder as given: "D:" alone, without its
+          // slash, would mean another folder than "D:\\".
+          const up = parentDir(here)
+          if (!sameDir(here, root)) explorerPath = sameDir(up, root) ? root : up
         } else {
           const wanted = data.cd as string
           const found = (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind === 'dir' && clean(en.name) === wanted)
@@ -904,9 +917,7 @@ export const register: Register = on => {
     // `o` on a file of the Changes or Git list: show it in Total Commander. Only a
     // path that one of the lists shows is acted on.
     if (fromList && typeof data?.focusPath === 'string') {
-      const path = data.focusPath
-      const known = (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
-      if (known) await openFolder($, path, true)
+      if (await isListed($, data.focusPath)) await openFolder($, data.focusPath, true)
       return {}
     }
     // The top row of the Explorer view: open the session's own folder (not the
@@ -931,8 +942,7 @@ export const register: Register = on => {
           // `o` on a file: its folder in Total Commander, cursor on the file.
           await openFolder($, path, true)
         } else {
-          const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
-          await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
+          await openFile($, path)
         }
       }
       return {}
@@ -971,7 +981,7 @@ export const register: Register = on => {
     // first. A ".." row goes up when the person is inside a subfolder.
     const root = await $.session.cwd().catch(() => '')
     // A folder outside the session's folder (it changed with /cd) is dropped.
-    if (!explorerPath || !root || !explorerPath.toLowerCase().startsWith(root.replace(/[\\/]+$/, '').toLowerCase())) explorerPath = root
+    if (!explorerPath || !root || !insideDir(explorerPath, root)) explorerPath = root
     const listed: any[] = explorerPath ? await $.fs.list(explorerPath).catch(() => []) : []
     const explorer = listed
       .map(en => ({ name: clean(en.name), isDir: en.kind === 'dir' }))
@@ -981,10 +991,9 @@ export const register: Register = on => {
     if (canGoUp) explorer.unshift({ name: '..', isDir: true })
     // The first row opens the session's folder in Total Commander.
     explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' } as any)
-    const explorerDir = explorerPath
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerDir), explorerUp: canGoUp, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerPath), explorerUp: canGoUp, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })

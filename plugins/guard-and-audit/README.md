@@ -78,7 +78,7 @@ Type `/guard-log-review`, optionally with `deny` (default), `ask` or `both`, and
 
 The plugin's `hooks/hooks.json` registers three hooks. Each runs `python -I -S` (isolated mode: no user site packages, no `PYTHONPATH`) on a script in `scripts/`, found through `${CLAUDE_PLUGIN_ROOT}`.
 
-- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep and Glob. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). Errors it catches itself, including malformed input, become "ask". Other tools (MCP servers, web access) are not checked.
+- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep and Glob. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). It stops looking through a very long command after 3 seconds, and through a commit after 5, and asks you instead. Errors it catches itself, including malformed input, become "ask". Other tools (MCP servers, web access) are not checked.
 - **`audit.py`**, on `PostToolUse` and `PostToolUseFailure` for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. It runs in the background, never delays Claude, blocks nothing, and silently skips a line it can't write.
 - **`hooklib.py`** is a library both scripts use: secret redaction, and the log writer. Hooks and subagents of one session can write at the same moment, so writers take turns through a lock file (`~/.claude/audit/.lock`). A writer waits at most 2 seconds, then skips its line, so a stuck lock never holds up the guard. The guard prints its answer before it writes the log line.
 
@@ -89,8 +89,8 @@ The plugin's `hooks/hooks.json` registers three hooks. Each runs `python -I -S` 
 | A. Private folders | Blocks reading, listing or changing the folders in `private_folders`, including through relative paths, junctions and symlinks |
 | B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key |
 | C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free. Exception: running a `.py` script that really lives in `~/.claude/plugins/cache` as `python script.py <plain arguments>` (e.g. the image viewer) is allowed; any redirection, `$`, backticks, `..` escape or settings path as an argument is still checked |
-| D. Folder deletion | Blocks deleting a whole folder outside the project; asks when the target can't be worked out |
-| E. Dangerous commands | Blocks skipping git's safety checks, piping a download into a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
+| D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks when the target can't be worked out. Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
+| E. Dangerous commands | Blocks skipping git's safety checks, running a download straight in a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
 | F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
 
 Where several checks fire, deny wins over ask. Each check is explained in the comments of `scripts/guard.py`.
