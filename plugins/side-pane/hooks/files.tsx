@@ -17,7 +17,7 @@ type Row = {
 // One item of the Explorer view: a file or folder at the top of the session's folder.
 type Entry = { name: string; isDir: boolean; special?: 'tc' }
 type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
-type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer' }
+type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer'; want?: string }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
@@ -57,6 +57,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const n = explorer ? entries.length : rows.length
   const per = explorer ? 1 : PER
   const HEADER = mode === 'session' ? 1 : 0
+  // The name of the folder being shown: the last part of its path.
+  const hereName = (props.explorerDir ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
   // Keeps the other parts of the state when one part changes.
   const put = (o: Partial<State>) =>
     surface.setState({ sel: 0, top: 0, summary: surface.state?.summary, sub: surface.state?.sub, ...o })
@@ -70,7 +72,14 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // A negative saved selection means "the default": in the Explorer, inside a
   // subfolder, the ".." row (so Enter goes straight back up); otherwise the first row.
   const saved = surface.state?.sel ?? -1
-  const sel = saved < 0 ? (explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0) : Math.min(saved, Math.max(0, n - 1))
+  // After going up a folder, the selection is the folder just left (`want`).
+  const left = saved < 0 && explorer && surface.state?.want ? entries.findIndex(en => en.name === surface.state?.want) : -1
+  const sel =
+    left >= 0
+      ? left
+      : saved < 0
+        ? explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0
+        : Math.min(saved, Math.max(0, n - 1))
   const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / per)) : n
   const maxTop = Math.max(0, n - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
@@ -104,7 +113,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'changes' })
     // Explorer: Backspace goes up a folder; `o` opens the selected folder in Total Commander.
     if (explorer && k.key === 'backspace' && props.explorerUp) {
-      put({ sel: -1, top: 0 })
+      put({ sel: -1, top: 0, want: hereName })
       return surface.post({ cdUp: true })
     }
     if (explorer && k.key === 'o') {
@@ -131,7 +140,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         if (entry?.special === 'tc') {
           surface.post({ openCurrent: true })
         } else if (entry?.name === '..' && entry.isDir) {
-          put({ sel: -1, top: 0 })
+          put({ sel: -1, top: 0, want: hereName })
           surface.post({ cdUp: true })
         } else if (entry?.isDir) {
           put({ sel: -1, top: 0 })
