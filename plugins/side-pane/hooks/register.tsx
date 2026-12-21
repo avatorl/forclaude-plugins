@@ -135,10 +135,16 @@ type CanOpen = {
 // picks.
 const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [CHANGES]: 'Changes', [AGENTS]: 'Agents' }
 
+type CanClose = { ui: { close: (a: { id: string }) => Promise<void> } }
+
 // Opens the three tabs and answers whether the pane was actually drawn. The engine
 // can accept an open and still not draw it (no room, or no screen attached), so
 // the caller should say so instead of claiming it opened.
-const openPanes = async ($: CanOpen, focusId: string = AUDIT) => {
+const openPanes = async ($: CanOpen & CanClose, focusId: string = AUDIT) => {
+  // In a resumed or reloaded session the engine can still hold the pane from
+  // before, and opening an id that is already "open" only retitles it without
+  // drawing anything. Closing first makes every open a fresh one.
+  for (const id of TABS) await $.ui.close({ id }).catch(() => undefined)
   for (const id of TABS) await $.ui.open({ id, title: TITLES[id], backgroundColor: BG })
   return $.ui.open({ id: focusId, title: TITLES[focusId], backgroundColor: BG, focus: true })
 }
