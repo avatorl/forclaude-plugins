@@ -66,7 +66,10 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // full line never reaches the edge and wraps.
   const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
-  const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, n - 1))
+  // A negative saved selection means "the default": in the Explorer, inside a
+  // subfolder, the ".." row (so Enter goes straight back up); otherwise the first row.
+  const saved = surface.state?.sel ?? 0
+  const sel = saved < 0 ? (explorer && props.explorerUp ? Math.min(1, Math.max(0, n - 1)) : 0) : Math.min(saved, Math.max(0, n - 1))
   const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / per)) : n
   const maxTop = Math.max(0, n - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
@@ -97,10 +100,10 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
     // Files tab: left and right switch between Changes and Explorer.
     if (mode === 'session' && k.key === 'left') return put({ sel: 0, top: 0, sub: 'changes' })
-    if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'explorer' })
+    if (mode === 'session' && k.key === 'right') return put({ sel: -1, top: 0, sub: 'explorer' })
     // Explorer: Backspace goes up a folder; `o` opens the selected folder in Total Commander.
     if (explorer && k.key === 'backspace' && props.explorerUp) {
-      put({ sel: 0, top: 0 })
+      put({ sel: -1, top: 0 })
       return surface.post({ cdUp: true })
     }
     if (explorer && k.key === 'o') {
@@ -127,10 +130,10 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         if (entry?.special === 'tc') {
           surface.post({ openCurrent: true })
         } else if (entry?.name === '..' && entry.isDir) {
-          put({ sel: 0, top: 0 })
+          put({ sel: -1, top: 0 })
           surface.post({ cdUp: true })
         } else if (entry?.isDir) {
-          put({ sel: 0, top: 0 })
+          put({ sel: -1, top: 0 })
           surface.post({ cd: entry.name })
         } else if (entry) surface.post({ openEntry: entry.name })
       } else {
@@ -145,7 +148,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   surface.onPointer(p => {
     if (p.type !== 'down') return
     // The header row holds the two view names: left half Changes, right half Explorer.
-    if (HEADER > 0 && p.y < HEADER) return put({ sel: 0, top: 0, sub: p.x < 12 ? 'changes' : 'explorer' })
+    if (HEADER > 0 && p.y < HEADER) return put({ sel: p.x < 12 ? 0 : -1, top: 0, sub: p.x < 12 ? 'changes' : 'explorer' })
     const y = p.y - HEADER
     const i = top + Math.floor(y / per)
     if (y >= 0 && y < visible * per && i < n) put({ sel: i, top })
