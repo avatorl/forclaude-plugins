@@ -250,8 +250,10 @@ const loadGit = async ($: any): Promise<void> => {
     if (top.exitCode !== 0) {
       gitRows = []
       gitNote = 'This folder is not a git repository'
+      gitNotRepo = true
       return
     }
+    gitNotRepo = false
     const root = String(top.stdout).trim()
     const winPath = (rel: string) => (/^[A-Za-z]:/.test(root) ? `${root}/${rel}`.replace(/\//g, '\\') : `${root}/${rel}`)
     // -z: paths are NUL-separated and never quoted; untracked files are listed one by one.
@@ -285,6 +287,7 @@ const loadGit = async ($: any): Promise<void> => {
     gitNote = ''
   } catch {
     gitRows = []
+    gitNotRepo = false
     gitNote = 'git could not be run (is it installed?)'
   }
 }
