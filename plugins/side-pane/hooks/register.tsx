@@ -267,19 +267,50 @@ let gitNotRepo = false
 let summaryText = ''
 let summaryBusy = false
 // WARNING: the diff text leaves this machine for the model service the session
-// already uses. It is cut to SUMMARY_MAX characters so a huge change cannot make
-// a huge request, and `--no-ext-diff --no-textconv` stop the repository's own
-// settings from running programs while the diff is read.
+// already uses. Files that look like secrets are left out of what is sent (see
+// SECRET_NAMES and SECRET_PATHSPECS), it is cut to SUMMARY_MAX characters so a huge
+// change cannot make a huge request, and `--no-ext-diff --no-textconv` stop the
+// repository's own settings from running programs while the diff is read.
+// Names of files that look like secrets: environment-variable files, private keys,
+// certificates and key stores, credential and token files. Matched on the file name.
+const SECRET_NAMES = /(^|[\\/])(\.env(\..*)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12|jks|keystore|kdbx|ppk)|.*(credential|secret|token|password).*)$/i
+// The same idea as git pathspecs, so the secret files never appear in the diff.
+const SECRET_PATHSPECS = [
+  ':(exclude,glob)**/.env*',
+  ':(exclude,glob)**/.npmrc',
+  ':(exclude,glob)**/.netrc',
+  ':(exclude,glob)**/id_rsa*',
+  ':(exclude,glob)**/id_dsa*',
+  ':(exclude,glob)**/id_ecdsa*',
+  ':(exclude,glob)**/id_ed25519*',
+  ':(exclude,glob)**/*.pem',
+  ':(exclude,glob)**/*.key',
+  ':(exclude,glob)**/*.pfx',
+  ':(exclude,glob)**/*.p12',
+  ':(exclude,glob)**/*.jks',
+  ':(exclude,glob)**/*.keystore',
+  ':(exclude,glob)**/*.kdbx',
+  ':(exclude,glob)**/*.ppk',
+  ':(exclude,icase,glob)**/*credential*',
+  ':(exclude,icase,glob)**/*secret*',
+  ':(exclude,icase,glob)**/*token*',
+  ':(exclude,icase,glob)**/*password*',
+]
 const SUMMARY_MAX = 40000
 const summarise = async ($: any): Promise<void> => {
   summaryBusy = true
   summaryText = ''
   $.ui.invalidate('ui.render')
   try {
-    const diff = await $.process.run(['git', 'diff', 'HEAD', '--no-ext-diff', '--no-textconv'])
+    // ':/' is the whole repository; the excludes then drop the secret-looking files.
+    const diff = await $.process.run(['git', 'diff', 'HEAD', '--no-ext-diff', '--no-textconv', '--', ':/', ...SECRET_PATHSPECS])
     const st = await $.process.run(['git', 'status', '--porcelain=v1', '--untracked-files=all'])
     const changes = String(diff.stdout).slice(0, SUMMARY_MAX)
-    const names = String(st.stdout).slice(0, 4000)
+    // Status lines are "XY path": drop the ones whose file looks like a secret.
+    const lines = String(st.stdout).split('\n').filter(l => l.length > 3)
+    const kept = lines.filter(l => !SECRET_NAMES.test(l.slice(3)))
+    const skipped = lines.length - kept.length
+    const names = kept.join('\n').slice(0, 4000)
     if (!changes.trim() && !names.trim()) {
       summaryText = 'There are no uncommitted changes to summarise.'
     } else {
@@ -292,6 +323,8 @@ const summarise = async ($: any): Promise<void> => {
         maxTokens: 400,
       })
       summaryText = asked.isAnswered ? asked.text.trim() : 'The summary could not be made (the model did not answer). Press r to try again.'
+      // Say so when files were kept out, so the person knows the summary is partial.
+      if (asked.isAnswered && skipped > 0) summaryText += `\n\n(${skipped} file${skipped === 1 ? '' : 's'} that look like secrets were left out.)`
     }
   } catch {
     summaryText = 'The summary could not be made (git or the model could not be reached). Press r to try again.'
