@@ -229,6 +229,8 @@ const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
 type GitRow = { path: string; kind: 'new' | 'edited'; added: number; removed: number }
 let gitRows: GitRow[] | null = null
 let gitNote = ''
+// True when the session's folder is not in a repository (then `i` may run git init).
+let gitNotRepo = false
 const loadGit = async ($: any): Promise<void> => {
   try {
     const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'])
@@ -555,7 +557,22 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: unknown; git?: unknown } | null
+    const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown } | null
+    // The person pressed `i` in the Git view of a folder that is not a repository.
+    // WARNING: git init creates a .git folder in the session's folder. It runs only
+    // after git itself has just said there is no repository here, so it never
+    // re-initialises an existing one.
+    if (e.element === 'files' && data?.gitInit === true) {
+      await loadGit($)
+      if (gitNotRepo) {
+        const made = await $.process.run(['git', 'init']).catch(() => undefined)
+        if (made?.exitCode === 0) $.ui.toast('Created a git repository in this folder.')
+        else $.ui.toast('Could not create a git repository here. Run git init yourself to see why.')
+        await loadGit($)
+      }
+      $.ui.invalidate('ui.render')
+      return {}
+    }
     if (e.element === 'files' && data?.git === true) {
       await loadGit($)
       $.ui.invalidate('ui.render')
@@ -592,7 +609,7 @@ export const register: Register = on => {
     const git = gitRows === null ? null : [...gitRows].sort((a, b) => a.path.localeCompare(b.path)).map(shape)
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ rows, git, gitNote, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ rows, git, gitNote, gitNotRepo, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })

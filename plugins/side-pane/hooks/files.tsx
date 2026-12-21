@@ -12,7 +12,7 @@ type Row = {
 }
 // `git` is the list from git status, or null until the person first asks for it;
 // `gitNote` says why it is empty when git could not answer.
-type Props = { rows: Row[]; git?: Row[] | null; gitNote?: string; cols?: number }
+type Props = { rows: Row[]; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; cols?: number }
 type State = { sel: number; top?: number; mode?: 'session' | 'git' }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
@@ -74,6 +74,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
 
   surface.onKey(k => {
     if (k.key === 'g') return toggle()
+    // `i`: create a repository, offered only when git said there is none here.
+    if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
     if (rows.length === 0) return
     if (k.key === 'up') move(sel - 1)
     else if (k.key === 'down') move(sel + 1)
@@ -115,7 +117,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ) : (
         <Text color={DARK}>{clipEnd(empty, width)}</Text>
       )}
-      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? 'g Session' : `${TOOLS} · g Git`, width)}</Text>
+      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? (props.gitNotRepo ? 'i git init · g Session' : 'g Session') : `${TOOLS} · g Git`, width)}</Text>
     </Box>
   )
 
