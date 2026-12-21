@@ -223,6 +223,57 @@ const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
   return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
 }
 
+// The Changes tab's Git view: what `git status` reports in the session's folder.
+// It is read only when the person switches to that view (the Files client posts
+// { git: true }), never on a timer. null = not asked yet.
+type GitRow = { path: string; kind: 'new' | 'edited'; added: number; removed: number }
+let gitRows: GitRow[] | null = null
+let gitNote = ''
+const loadGit = async ($: any): Promise<void> => {
+  try {
+    const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'])
+    if (top.exitCode !== 0) {
+      gitRows = []
+      gitNote = 'This folder is not a git repository'
+      return
+    }
+    const root = String(top.stdout).trim()
+    const winPath = (rel: string) => (/^[A-Za-z]:/.test(root) ? `${root}/${rel}`.replace(/\//g, '\\') : `${root}/${rel}`)
+    // -z: paths are NUL-separated and never quoted; untracked files are listed one by one.
+    const st = await $.process.run(['git', 'status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    // Line counts for tracked changes (untracked files have none).
+    const nu = await $.process.run(['git', 'diff', 'HEAD', '--numstat', '-z']).catch(() => ({ exitCode: 1, stdout: '' }))
+    const counts = new Map<string, [number, number]>()
+    if (nu.exitCode === 0) {
+      const parts = String(nu.stdout).split('\0')
+      for (let i = 0; i < parts.length; i++) {
+        const m = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(parts[i] ?? '')
+        if (!m) continue
+        let name = m[3] ?? ''
+        // A rename is "a\tr\t" then the old and new paths as the next two items.
+        if (name === '') { name = parts[i + 2] ?? ''; i += 2 }
+        counts.set(name, [m[1] === '-' ? 0 : Number(m[1]), m[2] === '-' ? 0 : Number(m[2])])
+      }
+    }
+    const out: GitRow[] = []
+    const items = String(st.stdout).split('\0')
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i] ?? ''
+      if (it.length < 4) continue
+      const xy = it.slice(0, 2)
+      const rel = it.slice(3)
+      if (xy[0] === 'R' || xy[0] === 'C') i++ // the next item is the old name of a rename
+      const c = counts.get(rel) ?? [0, 0]
+      out.push({ path: winPath(rel), kind: xy === '??' || xy[0] === 'A' ? 'new' : 'edited', added: c[0], removed: c[1] })
+    }
+    gitRows = out
+    gitNote = ''
+  } catch {
+    gitRows = []
+    gitNote = 'git could not be run (is it installed?)'
+  }
+}
+
 export const register: Register = on => {
   // At session start: register /side-pane and start the timer. The pane is NOT
   // opened here; it opens only when the user runs /side-pane or asks Claude to.
@@ -504,7 +555,12 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: unknown } | null
+    const data = e.data as { open?: unknown; git?: unknown } | null
+    if (e.element === 'files' && data?.git === true) {
+      await loadGit($)
+      $.ui.invalidate('ui.render')
+      return {}
+    }
     if (e.element === 'files' && typeof data?.open === 'string') {
       const path = data.open
       const known = (await read($, files)).some(f => f.path === path)
@@ -524,19 +580,19 @@ export const register: Register = on => {
     if (!('Client' in els)) return <Text dimColor>The changed-files list needs the terminal or desktop app.</Text>
     const { Client } = els
     const list = await read($, files)
-    const rows = [...list]
-      .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
-      .map(f => ({
-        name: clean(split(f.path).name),
-        dir: clean(split(f.path).dir),
-        path: f.path,
-        kind: f.kind,
-        added: f.added ?? 0,
-        removed: f.removed ?? 0,
-      }))
+    const shape = (f: { path: string; kind: 'new' | 'edited'; added?: number; removed?: number }) => ({
+      name: clean(split(f.path).name),
+      dir: clean(split(f.path).dir),
+      path: f.path,
+      kind: f.kind,
+      added: f.added ?? 0,
+      removed: f.removed ?? 0,
+    })
+    const rows = [...list].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(shape)
+    const git = gitRows === null ? null : [...gitRows].sort((a, b) => a.path.localeCompare(b.path)).map(shape)
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ rows, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ rows, git, gitNote, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })
