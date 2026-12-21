@@ -195,6 +195,14 @@ const openPanes = async ($: CanOpen & CanClose, focusId: string = AUDIT) => {
 const notDrawn = (reason?: string) =>
   `The side pane was opened but cannot be shown in this window${reason ? ` (${reason})` : ''}. Try widening the window, or close it with /side-pane close and open it again.`
 
+// Moves the keyboard to the tab before (-1) or after (+1) the one named, wrapping
+// round: Audit, Files, Git, Agents. Used by the `[` and `]` keys on every tab.
+const goTab = async ($: CanOpen, from: string, delta: number) => {
+  const at = Math.max(0, TABS.indexOf(from))
+  const id = TABS[(at + delta + TABS.length) % TABS.length] ?? AUDIT
+  await $.ui.open({ id, title: TITLES[id], backgroundColor: BG, focus: true }).catch(() => undefined)
+}
+
 // Close every tab, which closes the whole pane.
 const closePanes = async ($: CanOpen & { ui: { close: (a: { id: string }) => Promise<void> } }) => {
   for (const id of TABS) await $.ui.close({ id }).catch(() => undefined)
@@ -648,6 +656,15 @@ export const register: Register = on => {
         <Text color="#5c5c5c">
           {sorted.length === 0 ? '' : `${sorted.length} agents · ${running} running · click, Tab+Enter or digit to open`}
         </Text>
+        <Box flexDirection="row">
+          <Button key="prev-tab" plain hotkey="[" onPress={() => goTab($, AGENTS, -1)}>
+            <Text color="#5c5c5c">{'[ prev tab'}</Text>
+          </Button>
+          <Text color="#5c5c5c">{'   '}</Text>
+          <Button key="next-tab" plain hotkey="]" onPress={() => goTab($, AGENTS, 1)}>
+            <Text color="#5c5c5c">{'] next tab'}</Text>
+          </Button>
+        </Box>
       </Box>
     )
   })
@@ -696,9 +713,14 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    // Both the Changes and the Git tab draw the same list module.
+    // Both the Files and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { tab?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    // `[` and `]` on the Audit, Files and Git tabs: move to the previous or next tab.
+    if ((e.element === 'audit' || fromList) && (data?.tab === 'prev' || data?.tab === 'next')) {
+      await goTab($, e.element as string, data.tab === 'prev' ? -1 : 1)
+      return {}
+    }
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
