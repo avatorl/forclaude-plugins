@@ -1,5 +1,6 @@
-// Changes tab: the client module that draws the list of files Claude wrote or
-// edited. register.tsx keeps the list and passes the rows.
+// Changes and Git tabs: the client module that draws a list of files. The Changes
+// tab (mode 'session') lists the files Claude wrote or edited; the Git tab (mode
+// 'git') lists what `git status` reports. register.tsx passes the rows and the mode.
 import type { ClientModule } from 'claude-code'
 
 type Row = {
@@ -12,15 +13,13 @@ type Row = {
 }
 // `git` is the list from git status, or null until the person first asks for it;
 // `gitNote` says why it is empty when git could not answer.
-type Props = { rows: Row[]; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
-type State = { sel: number; top?: number; mode?: 'session' | 'git'; summary?: boolean }
+type Props = { mode?: 'session' | 'git'; rows: Row[]; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
+type State = { sel: number; top?: number; summary?: boolean }
 
 // The region fills the pane (so a click anywhere in it gives the keys); the
 // list scrolls inside it. Each file takes 3 rows (blank, path, name); the
 // footer takes the last four rows (a blank spacer, the count, two lines of hints).
 const PER = 3
-// The header row (the two view names) sits above the list.
-const HEADER = 1
 
 // File name colors: markdown is light blue, bright blue when selected; any
 // other file is the default color, white when selected.
@@ -43,25 +42,19 @@ const statsOf = (r: Row) =>
 // hooks module (via post) to open the selected file, or show it in Explorer.
 const Files: ClientModule<Props, State> = (props, surface) => {
   const { Box, Text } = surface.elements
-  // Two views of the tab: the files Claude changed with its own tools (session),
-  // or what git reports as changed (git). `g` or a click on the header switches.
-  const mode = surface.state?.mode ?? 'session'
+  // Which list this tab draws: the files Claude changed with its own tools
+  // (session), or what git reports as changed (git).
+  const mode = props.mode ?? 'session'
   const rows = mode === 'git' ? (props.git ?? []) : props.rows
   // The summary view (Git only) replaces the list with a short written summary.
   const showSummary = mode === 'git' && surface.state?.summary === true
-  const toggle = () => {
-    const next = mode === 'git' ? 'session' : 'git'
-    surface.setState({ sel: 0, top: 0, mode: next })
-    // Asking for git: the hooks module runs git and redraws with the answer.
-    if (next === 'git') surface.post({ git: true })
-  }
   // Usable columns: the narrower of the region and the pane body (hooks pass it
   // as props.cols, which also covers the first frame), less 1 spare column so a
   // full line never reaches the edge and wraps.
   const known = [surface.columns, props.cols].filter((n): n is number => typeof n === 'number' && n > 0)
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
   const sel = Math.min(surface.state?.sel ?? 0, Math.max(0, rows.length - 1))
-  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / PER)) : rows.length
+  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4) / PER)) : rows.length
   const maxTop = Math.max(0, rows.length - visible)
   let top = Math.min(surface.state?.top ?? 0, maxTop)
   if (sel < top) top = sel
@@ -71,20 +64,19 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     let t = top
     if (s < t) t = s
     if (s >= t + visible) t = s - visible + 1
-    surface.setState({ sel: s, top: t, mode })
+    surface.setState({ sel: s, top: t })
   }
 
   surface.onKey(k => {
-    if (k.key === 'g') return toggle()
     // `s`: show or hide the haiku summary of the uncommitted changes.
     if (k.key === 's' && mode === 'git' && !props.gitNotRepo) {
-      if (showSummary) return surface.setState({ sel, top, mode, summary: false })
-      surface.setState({ sel, top, mode, summary: true })
+      if (showSummary) return surface.setState({ sel, top, summary: false })
+      surface.setState({ sel, top, summary: true })
       return surface.post({ summary: true })
     }
     // In the summary view `r` asks for a new summary; nothing else applies.
     if (showSummary) return k.key === 'r' ? surface.post({ summary: true }) : undefined
-    // `r`: read git again (the Git view is otherwise read only when switched to).
+    // `r`: read git again (the Git tab is otherwise read when it first opens).
     if (k.key === 'r' && mode === 'git') return surface.post({ git: true })
     // `c`: ask the hooks module to start the commit helper (only with changes listed).
     if (k.key === 'c' && mode === 'git' && rows.length > 0) return surface.post({ commit: true })
@@ -107,10 +99,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // footer is the last row.
   surface.onPointer(p => {
     if (p.type !== 'down') return
-    if (p.y < HEADER) return toggle()
-    const y = p.y - HEADER
-    const i = top + Math.floor(y / PER)
-    if (y >= 0 && y < visible * PER && i < rows.length) surface.setState({ sel: i, top, mode })
+    const i = top + Math.floor(p.y / PER)
+    if (p.y >= 0 && p.y < visible * PER && i < rows.length) surface.setState({ sel: i, top })
   })
 
   // Footer, four rows: a blank spacer, the count (or why the list is empty), and
@@ -122,19 +112,19 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   let hint2 = ''
   if (mode === 'session') {
     hint1 = rows.length > 0 ? '↑/↓ select · Enter open' : TOOLS
-    hint2 = 'g Git'
+    hint2 = ''
   } else if (showSummary) {
     hint1 = 's list · r redo'
-    hint2 = 'g Session'
+    hint2 = ''
   } else if (props.gitNotRepo) {
     hint1 = 'i git init'
-    hint2 = 'r refresh · g Session'
+    hint2 = 'r refresh'
   } else if (rows.length > 0) {
     hint1 = '↑/↓ select · Enter open · c commit'
-    hint2 = 's summary · r refresh · g Session'
+    hint2 = 's summary · r refresh'
   } else {
     hint1 = 'r refresh'
-    hint2 = 'g Session'
+    hint2 = ''
   }
   const footer = (
     <Box flexDirection="column">
@@ -154,17 +144,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     </Box>
   )
 
-  // Header: the two views, the one showing in bold. A click anywhere on it switches.
-  const header = (
-    <Text>
-      <Text bold={mode === 'session'} color={mode === 'session' ? 'white' : DARK}>{mode === 'session' ? '[Session]' : ' Session '}</Text>
-      <Text bold={mode === 'git'} color={mode === 'git' ? 'white' : DARK}>{mode === 'git' ? '[Git]' : ' Git '}</Text>
-    </Text>
-  )
-
   return (
     <Box flexDirection="column" height="100%">
-      {header}
       <Box flexDirection="column" flexGrow={1}>
         {showSummary ? (
           <Box flexDirection="column">

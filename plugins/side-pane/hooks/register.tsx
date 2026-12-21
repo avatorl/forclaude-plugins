@@ -9,8 +9,10 @@ import type { AgentRun, ChangedFile } from '../types'
 // Tab ids (also the pane ids), in the order the tabs appear, and the background.
 const AUDIT = 'audit'
 const CHANGES = 'changes'
+const GIT = 'git'
 const AGENTS = 'agents'
-const TABS = [AUDIT, CHANGES, AGENTS]
+// Tab order: Audit, Changes, Git, Agents.
+const TABS = [AUDIT, CHANGES, GIT, AGENTS]
 const BG = '#000000'
 
 // Persisted lists behind the Changes and Agents tabs.
@@ -150,7 +152,7 @@ type CanOpen = {
 // so it is the tab that shows. Focus is only a request: it is refused while the
 // prompt holds text, in which case the tab that shows is whichever the surface
 // picks.
-const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [CHANGES]: 'Changes', [AGENTS]: 'Agents' }
+const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [CHANGES]: 'Changes', [GIT]: 'Git', [AGENTS]: 'Agents' }
 
 type CanClose = { ui: { close: (a: { id: string }) => Promise<void> } }
 
@@ -178,10 +180,11 @@ const closePanes = async ($: CanOpen & { ui: { close: (a: { id: string }) => Pro
 // True when a request (a command argument, or the skill's) asks to close.
 const wantsClose = (text: string) => /\bclose\b/i.test(text)
 
-// Which tab a request names ("audit", "Changes tab", "agents"); Audit when none.
+// Which tab a request names ("audit", "Changes tab", "git", "agents"); Audit when none.
 const tabFor = (text: string): string => {
   const t = text.toLowerCase()
   if (/\bchanges?\b/.test(t)) return CHANGES
+  if (/\bgit\b/.test(t)) return GIT
   if (/\bagents?\b/.test(t)) return AGENTS
   return AUDIT
 }
@@ -261,6 +264,8 @@ let gitRows: GitRow[] | null = null
 let gitNote = ''
 // True when the session's folder is not in a repository (then `i` may run git init).
 let gitNotRepo = false
+// True while the first read for the Git tab is running, so it is started only once.
+let gitLoading = false
 // The Git view's `s` key: a short summary of the uncommitted changes, written by
 // haiku. The plugin reads the diff with git itself and sends it through the
 // session's own model client, so no helper agent and no permission prompt.
@@ -385,7 +390,7 @@ export const register: Register = on => {
   // At session start: register /side-pane and start the timer. The pane is NOT
   // opened here; it opens only when the user runs /side-pane or asks Claude to.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|changes|agents|close]' })
+    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[audit|changes|git|agents|close]' })
 
     // One timer, every 5 s, that works only for the tab being shown:
     // - Audit (every other tick, so every 10 s): the log is written by other
@@ -474,7 +479,7 @@ export const register: Register = on => {
   // The side-pane skill: when Claude calls it, the pane is opened or closed here,
   // on the Skill tool call itself. A hook on the skill's text would not run when
   // Claude Code finds the skill already loaded and skips expanding it again.
-  // `args` is the tab asked for (audit, changes, agents) or `close`.
+  // `args` is the tab asked for (audit, changes, git, agents) or `close`.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const call = e as unknown as { skill?: unknown; args?: unknown }
     if (typeof call.skill === 'string' && /^(side-pane:)?side-pane$/.test(call.skill)) {
@@ -668,6 +673,8 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
+    // Both the Changes and the Git tab draw the same list module.
+    const fromList = e.element === 'files' || e.element === 'git'
     const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
@@ -676,11 +683,11 @@ export const register: Register = on => {
     // `c` in the Git view: a helper agent on haiku commits the changes. The
     // person's permission settings apply to it as to any agent. It is listed on the
     // Agents tab, and the Git view is read again when it finishes.
-    if (e.element === 'files' && data?.summary === true) {
+    if (fromList && data?.summary === true) {
       if (!summaryBusy) void summarise($)
       return {}
     }
-    if (e.element === 'files' && data?.commit === true) {
+    if (fromList && data?.commit === true) {
       if (commitRunning) {
         $.ui.toast('A commit is already running.')
         return {}
@@ -723,7 +730,7 @@ export const register: Register = on => {
       })
       return {}
     }
-    if (e.element === 'files' && data?.gitInit === true) {
+    if (fromList && data?.gitInit === true) {
       await loadGit($)
       if (gitNotRepo) {
         const made = await $.process.run(['git', 'init']).catch(() => undefined)
@@ -734,12 +741,12 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
-    if (e.element === 'files' && data?.git === true) {
+    if (fromList && data?.git === true) {
       await loadGit($)
       $.ui.invalidate('ui.render')
       return {}
     }
-    if (e.element === 'files' && typeof data?.open === 'string') {
+    if (fromList && typeof data?.open === 'string') {
       const path = data.open
       const known = (await read($, files)).some(f => f.path === path)
       if (known) {
@@ -751,26 +758,57 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Draw the Changes tab: the list itself is the client module files.tsx.
+  // The two list tabs share the shaping of a row.
+  const shapeRow = (f: { path: string; kind: 'new' | 'edited'; added?: number; removed?: number }) => ({
+    name: clean(split(f.path).name),
+    dir: clean(split(f.path).dir),
+    path: f.path,
+    kind: f.kind,
+    added: f.added ?? 0,
+    removed: f.removed ?? 0,
+  })
+
+  // Draw the Changes tab: the files Claude wrote or edited; the list itself is the
+  // client module files.tsx.
   on('ui.render', { component: 'Pane', requestId: CHANGES }, async ($, e) => {
     const els = $.ui.resolve(e)
     const { Box, Text } = els
     if (!('Client' in els)) return <Text dimColor>The changed-files list needs the terminal or desktop app.</Text>
     const { Client } = els
     const list = await read($, files)
-    const shape = (f: { path: string; kind: 'new' | 'edited'; added?: number; removed?: number }) => ({
-      name: clean(split(f.path).name),
-      dir: clean(split(f.path).dir),
-      path: f.path,
-      kind: f.kind,
-      added: f.added ?? 0,
-      removed: f.removed ?? 0,
-    })
-    const rows = [...list].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(shape)
-    const git = gitRows === null ? null : [...gitRows].sort((a, b) => a.path.localeCompare(b.path)).map(shape)
+    const rows = [...list].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(shapeRow)
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ rows, git, gitNote, gitNotRepo, summary: summaryText, summaryBusy, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+      </Box>
+    )
+  })
+
+  // Draw the Git tab: what `git status` reports, with the same client module. The
+  // first time the tab is drawn, git is read for it; after that `r` refreshes.
+  on('ui.render', { component: 'Pane', requestId: GIT }, async ($, e) => {
+    const els = $.ui.resolve(e)
+    const { Box, Text } = els
+    if (!('Client' in els)) return <Text dimColor>The git list needs the terminal or desktop app.</Text>
+    const { Client } = els
+    if (gitRows === null && !gitLoading) {
+      gitLoading = true
+      void loadGit($).then(() => {
+        gitLoading = false
+        $.ui.invalidate('ui.render')
+      })
+    }
+    const git = gitRows === null ? null : [...gitRows].sort((a, b) => a.path.localeCompare(b.path)).map(shapeRow)
+    return (
+      <Box flexDirection="column">
+        <Client
+          key="git"
+          module="./files.tsx"
+          props={{ mode: 'git', rows: [], git, gitNote, gitNotRepo, summary: summaryText, summaryBusy, cols: bodyCols(e) }}
+          width="100%"
+          height={bodyRows(e)}
+          autoFocus
+        />
       </Box>
     )
   })
