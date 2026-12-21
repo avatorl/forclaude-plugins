@@ -52,6 +52,20 @@ const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase()
 const joinDir = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, '')}${/^[A-Za-z]:/.test(dir) ? '\\' : '/'}${name}`
 const parentDir = (dir: string) => dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')
 
+// Opens a folder in Total Commander (a new tab in the running window) when it is
+// installed, else in Windows Explorer. `start` hands the program over and returns
+// at once: waiting for Total Commander would hold the call until it closes, and the
+// call's time limit would then end the program. TOTALCMD_PATH in the environment
+// names another install location.
+const openFolder = async ($: any, path: string): Promise<void> => {
+  const tc = (await $.env.get('TOTALCMD_PATH')) || 'C:\\Program Files\\totalcmd\\TOTALCMD64.EXE'
+  if (await $.fs.exists(tc).catch(() => false)) {
+    await $.process.run(['cmd.exe', '/c', 'start', '', tc, '/O', '/T', `/L=${path}`]).catch(() => undefined)
+  } else {
+    await $.process.run(['explorer.exe', path]).catch(() => undefined)
+  }
+}
+
 // True while that agent runs, so a second press of `c` does not start another.
 let commitRunning = false
 
@@ -683,7 +697,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // Both the Changes and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
@@ -783,6 +797,13 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
+    // The top row of the Explorer view: open the folder being shown in Total Commander.
+    if (fromList && data?.openCurrent === true) {
+      const root = await $.session.cwd().catch(() => '')
+      const here = explorerPath || root
+      if (here) await openFolder($, here)
+      return {}
+    }
     // `o` on an Explorer item: a folder opens in Total Commander (or Windows Explorer
     // if that is not installed); a file by the same rule as the lists.
     if (fromList && typeof data?.openEntry === 'string') {
@@ -792,16 +813,10 @@ export const register: Register = on => {
       const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
       if (found) {
         const path = joinDir(here, found.name)
-        // A folder opens in Total Commander (a new tab in the running window) when
-        // it is installed, else in Windows Explorer. `start` hands the program over
-        // and returns at once: waiting for Total Commander would hold this call
-        // until it closes, and the call's time limit would then end the program.
-        // TOTALCMD_PATH in the environment names another install location.
-        const tc = (await $.env.get('TOTALCMD_PATH')) || 'C:\\Program Files\\totalcmd\\TOTALCMD64.EXE'
-        if (found.kind === 'dir' && (await $.fs.exists(tc).catch(() => false))) {
-          await $.process.run(['cmd.exe', '/c', 'start', '', tc, '/O', '/T', `/L=${path}`]).catch(() => undefined)
+        if (found.kind === 'dir') {
+          await openFolder($, path)
         } else {
-          const args = found.kind === 'dir' || OPENABLE.test(path) ? [path] : [`/select,${path}`]
+          const args = OPENABLE.test(path) ? [path] : [`/select,${path}`]
           await $.process.run(['explorer.exe', ...args]).catch(() => undefined)
         }
       }
@@ -841,6 +856,8 @@ export const register: Register = on => {
       .slice(0, 500)
     const canGoUp = !!root && !sameDir(explorerPath, root)
     if (canGoUp) explorer.unshift({ name: '..', isDir: true })
+    // The first row opens the folder being shown in Total Commander.
+    explorer.unshift({ name: 'Open this folder in Total Commander', isDir: false, special: 'tc' } as any)
     const explorerDir = explorerPath
     return (
       <Box flexDirection="column">

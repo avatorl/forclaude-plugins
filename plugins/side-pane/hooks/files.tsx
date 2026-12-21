@@ -15,7 +15,7 @@ type Row = {
 // `git` is the list from git status, or null until the person first asks for it;
 // `gitNote` says why it is empty when git could not answer.
 // One item of the Explorer view: a file or folder at the top of the session's folder.
-type Entry = { name: string; isDir: boolean }
+type Entry = { name: string; isDir: boolean; special?: 'tc' }
 type Props = { mode?: 'session' | 'git'; rows: Row[]; explorer?: Entry[]; explorerDir?: string; explorerUp?: boolean; git?: Row[] | null; gitNote?: string; gitNotRepo?: boolean; summary?: string; summaryBusy?: boolean; cols?: number }
 type State = { sel: number; top?: number; summary?: boolean; sub?: 'changes' | 'explorer' }
 
@@ -105,6 +105,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     }
     if (explorer && k.key === 'o') {
       const entry = entries[sel]
+      if (entry?.special === 'tc') return surface.post({ openCurrent: true })
       return entry && entry.name !== '..' ? surface.post({ openEntry: entry.name }) : undefined
     }
     if (n === 0) return
@@ -118,7 +119,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       if (explorer) {
         // Enter goes into a folder (".." goes up) or opens a file.
         const entry = entries[sel]
-        if (entry?.name === '..' && entry.isDir) {
+        if (entry?.special === 'tc') {
+          surface.post({ openCurrent: true })
+        } else if (entry?.name === '..' && entry.isDir) {
           put({ sel: 0, top: 0 })
           surface.post({ cdUp: true })
         } else if (entry?.isDir) {
@@ -172,7 +175,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       {showSummary ? (
         <Text color={DARK}>{clipEnd('Summary of uncommitted changes (haiku)', width)}</Text>
       ) : explorer ? (
-        <Text color={DARK}>{clipStart(`${entries.length} items · ${props.explorerDir ?? ''}`, width)}</Text>
+        <Text color={DARK}>{clipStart(`${entries.filter(en => !en.special && en.name !== '..').length} items · ${props.explorerDir ?? ''}`, width)}</Text>
       ) : rows.length > 0 ? (
         <Text>
           <Text color={LIGHT}>{`${rows.length} `}</Text>
@@ -213,11 +216,11 @@ const Files: ClientModule<Props, State> = (props, surface) => {
             : entries.slice(top, top + visible).map((en, k) => {
                 const i = top + k
                 // Folders are light blue with a trailing slash; markdown files keep their blue.
-                const color = en.isDir ? '#6cb6ff' : nameColor(en.name, i === sel)
+                const color = en.special ? '#ffd43b' : en.isDir ? '#6cb6ff' : nameColor(en.name, i === sel)
                 return (
                   <Box key={en.name} flexDirection="row">
                     <Text bold={i === sel}>{i === sel ? '> ' : '  '}</Text>
-                    <Text bold={i === sel} color={color}>{clipEnd(en.isDir ? `${en.name}/` : en.name, width - 2)}</Text>
+                    <Text bold={i === sel} color={color}>{clipEnd(en.special ? `▶ ${en.name}` : en.isDir ? `${en.name}/` : en.name, width - 2)}</Text>
                   </Box>
                 )
               })
