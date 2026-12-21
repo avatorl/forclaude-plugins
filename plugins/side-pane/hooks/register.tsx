@@ -125,7 +125,7 @@ const bodyRows = (e: unknown): number => {
 
 // The part of `$` that opens and closes panes.
 type CanOpen = {
-  ui: { open: (a: { id: string; title?: string; backgroundColor?: string; focus?: true }) => Promise<unknown> }
+  ui: { open: (a: { id: string; title?: string; backgroundColor?: string; focus?: true }) => Promise<{ isPlaced: boolean; reason?: string }> }
 }
 
 // Tabs follow the order they are opened in: Audit, Changes, Agents. The tab
@@ -135,10 +135,17 @@ type CanOpen = {
 // picks.
 const TITLES: Record<string, string> = { [AUDIT]: 'Audit', [CHANGES]: 'Changes', [AGENTS]: 'Agents' }
 
+// Opens the three tabs and answers whether the pane was actually drawn. The engine
+// can accept an open and still not draw it (no room, or no screen attached), so
+// the caller should say so instead of claiming it opened.
 const openPanes = async ($: CanOpen, focusId: string = AUDIT) => {
   for (const id of TABS) await $.ui.open({ id, title: TITLES[id], backgroundColor: BG })
-  await $.ui.open({ id: focusId, title: TITLES[focusId], backgroundColor: BG, focus: true })
+  return $.ui.open({ id: focusId, title: TITLES[focusId], backgroundColor: BG, focus: true })
 }
+
+// Plain-language text for a pane that was accepted but not drawn.
+const notDrawn = (reason?: string) =>
+  `The side pane was opened but cannot be shown in this window${reason ? ` (${reason})` : ''}. Try widening the window, or close it with /side-pane close and open it again.`
 
 // Close every tab, which closes the whole pane.
 const closePanes = async ($: CanOpen & { ui: { close: (a: { id: string }) => Promise<void> } }) => {
@@ -362,8 +369,8 @@ export const register: Register = on => {
       return { text: 'Side pane closed.' }
     }
     const id = tabFor(e.args)
-    await openPanes($, id)
-    return { text: `Side pane opened on ${TITLES[id]}.` }
+    const placed = await openPanes($, id)
+    return { text: placed.isPlaced ? `Side pane opened on ${TITLES[id]}.` : notDrawn(placed.reason) }
   })
 
   // The side-pane skill: when Claude calls it, the pane is opened or closed here,
@@ -375,7 +382,11 @@ export const register: Register = on => {
     if (typeof call.skill === 'string' && /^(side-pane:)?side-pane$/.test(call.skill)) {
       const asked = typeof call.args === 'string' ? call.args : ''
       if (wantsClose(asked)) await closePanes($)
-      else await openPanes($, tabFor(asked))
+      else {
+        const placed = await openPanes($, tabFor(asked))
+        // The skill's own reply cannot know this, so tell the person here.
+        if (!placed.isPlaced) $.ui.toast(notDrawn(placed.reason))
+      }
     }
     return next(e)
   })
