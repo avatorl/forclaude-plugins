@@ -33,6 +33,9 @@ const MD_BLUE_SELECTED = '#3d8bff'
 // Folders in the Explorer: a darker blue, brighter when selected.
 const FOLDER = '#4a7fc0'
 const FOLDER_SELECTED = '#6cb6ff'
+// Markdown files in the Explorer: dark red, brighter red when selected.
+const MD_RED = '#a84444'
+const MD_RED_SELECTED = '#ff5f5f'
 const DARK = '#5c5c5c'
 const LIGHT = '#8a8a8a'
 const nameColor = (name: string, selected: boolean) =>
@@ -250,8 +253,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
             ? <Text color={DARK}>This folder is empty.</Text>
             : entries.slice(top, top + visible).map((en, k) => {
                 const i = top + k
-                // Folders are blue with a trailing slash; markdown files keep their own blue.
-                const color = en.special ? '#ffd43b' : en.isDir ? (i === sel ? FOLDER_SELECTED : FOLDER) : nameColor(en.name, i === sel)
+                // Folders are blue with a trailing slash; markdown files are red.
+                const color = en.special ? '#ffd43b' : en.isDir ? (i === sel ? FOLDER_SELECTED : FOLDER) : /\.md$/i.test(en.name) ? (i === sel ? MD_RED_SELECTED : MD_RED) : nameColor(en.name, i === sel)
                 return (
                   <Box key={en.name} flexDirection="row">
                     <Text bold={i === sel}>{i === sel ? '> ' : '  '}</Text>
