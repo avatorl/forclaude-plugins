@@ -74,6 +74,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
 
   surface.onKey(k => {
     if (k.key === 'g') return toggle()
+    // `r`: read git again (the Git view is otherwise read only when switched to).
+    if (k.key === 'r' && mode === 'git') return surface.post({ git: true })
     // `i`: create a repository, offered only when git said there is none here.
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
     if (rows.length === 0) return
@@ -105,7 +107,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const what = mode === 'git' ? '(git status)' : TOOLS
   const empty = mode === 'git' ? (props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes') : 'No changed files yet'
   // The last hint names the view that `g` switches to.
-  const hints = `↑/↓ select · Enter open · g ${mode === 'git' ? 'Session' : 'Git'}`
+  const hints = mode === 'git' ? '↑/↓ select · Enter open · r refresh · g Session' : '↑/↓ select · Enter open · g Git'
   const footer = (
     <Box flexDirection="column">
       <Text> </Text>
@@ -117,7 +119,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ) : (
         <Text color={DARK}>{clipEnd(empty, width)}</Text>
       )}
-      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? (props.gitNotRepo ? 'i git init · g Session' : 'g Session') : `${TOOLS} · g Git`, width)}</Text>
+      <Text color={DARK}>{clipEnd(rows.length > 0 ? hints : mode === 'git' ? (props.gitNotRepo ? 'i git init · r refresh · g Session' : 'r refresh · g Session') : `${TOOLS} · g Git`, width)}</Text>
     </Box>
   )
 
