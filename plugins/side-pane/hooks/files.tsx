@@ -76,6 +76,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (k.key === 'g') return toggle()
     // `r`: read git again (the Git view is otherwise read only when switched to).
     if (k.key === 'r' && mode === 'git') return surface.post({ git: true })
+    // `c`: ask the hooks module to start the commit helper (only with changes listed).
+    if (k.key === 'c' && mode === 'git' && rows.length > 0) return surface.post({ commit: true })
     // `i`: create a repository, offered only when git said there is none here.
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
     if (rows.length === 0) return
@@ -107,7 +109,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const what = mode === 'git' ? '(git status)' : TOOLS
   const empty = mode === 'git' ? (props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes') : 'No changed files yet'
   // The last hint names the view that `g` switches to.
-  const hints = mode === 'git' ? '↑/↓ select · Enter open · r refresh · g Session' : '↑/↓ select · Enter open · g Git'
+  const hints = mode === 'git' ? '↑/↓ select · Enter open · c commit · r refresh · g Session' : '↑/↓ select · Enter open · g Git'
   const footer = (
     <Box flexDirection="column">
       <Text> </Text>

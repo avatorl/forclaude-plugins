@@ -28,6 +28,20 @@ const MAX_FILES = 200
 // Makes each agent run's id unique within a millisecond.
 let runCounter = 0
 
+// The Git view's `c` key starts a small helper agent (on haiku) that commits the
+// changes. This description marks that agent, so the Agent hook below can tell it
+// from the agents Claude launches (the plugin lists it itself).
+const COMMIT_DESC = 'Commit changes (side-pane)'
+const COMMIT_PROMPT =
+  'Commit the current uncommitted changes in this git repository. ' +
+  'Run git status and git diff to see them. Stage files by name (never git add -A), ' +
+  'and leave out anything that looks like a secret or credential (environment-variable files, private keys, tokens, passwords), saying so. ' +
+  'Write a short commit message in the imperative mood that says what changed, and end it with the line ' +
+  '"Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>". Commit. Do not push. ' +
+  'Reply with the commit hash and message, or the reason you did not commit.'
+// True while that agent runs, so a second press of `c` does not start another.
+let commitRunning = false
+
 // True while an agent may be running: set when an Agent call starts or returns,
 // cleared by the timer once none is running. Only then does the timer redraw
 // the Agents tab.
@@ -402,6 +416,8 @@ export const register: Register = on => {
 
   // Agents tab: every subagent Claude launches, running then done or failed.
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    // The commit helper started by the Git view is listed by its own code.
+    if (clean(e.description) === COMMIT_DESC) return next(e)
     const id = `${Date.now()}-${runCounter++}`
     const run: AgentRun = {
       id,
@@ -577,11 +593,54 @@ export const register: Register = on => {
   // The Files client posts { open: path } on Enter. Only a path in the list is
   // acted on; see OPENABLE for which files open and which are only shown.
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown } | null
+    const data = e.data as { open?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown } | null
     // The person pressed `i` in the Git view of a folder that is not a repository.
     // WARNING: git init creates a .git folder in the session's folder. It runs only
     // after git itself has just said there is no repository here, so it never
     // re-initialises an existing one.
+    // `c` in the Git view: a helper agent on haiku commits the changes. The
+    // person's permission settings apply to it as to any agent. It is listed on the
+    // Agents tab, and the Git view is read again when it finishes.
+    if (e.element === 'files' && data?.commit === true) {
+      if (commitRunning) {
+        $.ui.toast('A commit is already running.')
+        return {}
+      }
+      const started = await $.agent
+        .spawn({ prompt: COMMIT_PROMPT, description: COMMIT_DESC, subagentType: 'general-purpose', model: 'haiku' })
+        .catch(() => undefined)
+      if (!started || 'deny' in started) {
+        $.ui.toast(`The commit could not be started${started && 'deny' in started && started.deny ? `: ${started.deny}` : '.'}`)
+        return {}
+      }
+      commitRunning = true
+      const runId = `${Date.now()}-${runCounter++}`
+      const agentId = started.agentId
+      await update($, agents, l =>
+        [{ id: runId, type: 'commit', description: COMMIT_DESC, status: 'running' as const, model: 'haiku', agentId, startedAt: Date.now() }, ...l].slice(0, MAX_AGENTS),
+      )
+      $.ui.toast('Commit started (haiku). See the Agents tab.')
+      // Every 2 s, until the agent stops (or 5 minutes pass): then record how it
+      // ended, read git again and tell the person.
+      const startedAt = Date.now()
+      const timer = $.clock.every(2000, async () => {
+        const live: any[] = await $.agent.list().catch(() => [])
+        const info = live.find(i => i.id === agentId)
+        const over = Date.now() - startedAt > 5 * 60 * 1000
+        if (info?.taskStatus === 'running' && !over) return
+        timer.cancel()
+        commitRunning = false
+        const failed = info?.taskStatus === 'failed' || info?.taskStatus === 'killed'
+        const now = Date.now()
+        await update($, agents, l =>
+          l.map(a => (a.id === runId ? { ...a, status: failed ? ('failed' as const) : ('done' as const), endedAt: now, endKnown: true } : a)),
+        )
+        await loadGit($)
+        $.ui.invalidate('ui.render')
+        $.ui.toast(failed ? 'The commit agent failed. Check the Agents tab.' : 'Commit finished. The Git view was refreshed.')
+      })
+      return {}
+    }
     if (e.element === 'files' && data?.gitInit === true) {
       await loadGit($)
       if (gitNotRepo) {
