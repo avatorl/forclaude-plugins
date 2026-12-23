@@ -80,6 +80,18 @@ ps("ask", r"Set-Content D:\SomeRepo\CLAUDE.md 'x'")
 check(None, "Read", file_path=r"D:\SomeRepo\CLAUDE.md")
 ps(None, r"Get-Content D:\SomeRepo\CLAUDE.md")
 check(None, "Edit", file_path=r"D:\SomeRepo\CLAUDE.md.bak")                               # other name: no prompt
+# staging an instruction file doesn't change it: no prompt; anything more than a plain "git add" still asks
+sh(None, "git add CLAUDE.md docs/a.md 2>&1")
+sh(None, "git add .claude/CLAUDE.md && git status")
+ps(None, r"git add D:\SomeRepo\CLAUDE.md")
+sh("ask", "git add CLAUDE.md && echo x > CLAUDE.md")
+sh("ask", "git add x > CLAUDE.md")
+sh("ask", "git add CLAUDE.md $(rm CLAUDE.md)")
+sh("ask", "git rm CLAUDE.md")
+sh("ask", "git checkout -- CLAUDE.md")
+sh("ask", "git add CLAUDE.md .claude/settings.json")                                      # settings still ask
+sh("ask", "git add ~/.claude/plugins/x/CLAUDE.md")                                        # so do protected folders
+sh("deny", "git add CLAUDE.md .env")                                                      # and secrets stay blocked
 guard.CFG_NAMES = saved_names
 # the plugin's own folder stays protected even if the config lists nothing
 guard.CFG_PATHS, saved_paths = [("exact", guard.GUARD_DIR)], guard.CFG_PATHS
@@ -108,6 +120,14 @@ try:
     sh(None, f"cat '{pub}'")
     sh("deny", f"cat '{priv}'")
     check("ask", "Read", file_path=os.path.join(tmp, "missing.pem"))                        # can't inspect: ask
+    # a bare name that is no file here is program code (k.key), not a key file; real files and wildcards still count
+    sh(None, "node -e \"if (k.key === 'up') move()\"", cwd=tmp)
+    sh("deny", "cat server.key", cwd=tmp)
+    sh("deny", f"cd '{tmp}' && cat server.key")
+    sh("ask", "cat *.key", cwd=tmp)
+    sh("ask", "cat {server,other}.key", cwd=tmp)
+    sh("ask", "cat elsewhere/server.key", cwd=tmp)                                          # names a folder: a path
+    sh("ask", "cd $SOMEWHERE && cat server.key")                                            # current folder unknown
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -5,6 +5,7 @@
 When Claude works for you, it can read files, run commands and change things. This plugin adds:
 
 - **The guard.** It looks at every action *before* it happens and blocks the risky ones: reading a file full of passwords, touching a folder you've marked private, deleting a whole folder outside your project, wiping a disk, or saving a secret into git. It asks you first before anything that could switch the guard itself off, such as changing Claude's settings or disabling a plugin.
+- **Questions don't hold Claude up forever.** If you don't answer one of the guard's questions within a minute, it's approved for you and marked `AUTO` in the log. Changes to Claude's settings, switching off plugins and force pushes always wait for you. You can change that list, or [switch this off](#unanswered-questions).
 - **The audit log.** It writes down what Claude ran, what failed, and every time the guard blocked or asked. Each Claude session gets its own log file, so you can look back at exactly what one session did.
 - **A live view, if you also install [side-pane](../side-pane).** Its Audit tab shows this session's blocked, asked-about and failed actions as they happen, next to your chat. side-pane reads the log this plugin writes.
 - **A review skill, `/guard-log-review`.** It reads those logs and explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
@@ -50,19 +51,38 @@ Every option is explained inside the file. Good first changes:
 
 If the config is missing or has a typo, the guard **asks about every action** until it's fixed, so a mistake never silently turns protection off. Changing your config file asks you first, so Claude can't quietly loosen it.
 
+## Unanswered questions
+
+When the guard asks and you don't answer, the call is approved after 60 seconds. Actions the guard *blocks* stay blocked. Three options in the config file control this:
+
+- `auto_approve_asks`: `true` (default) or `false`. With `false`, every question waits for you.
+- `auto_approve_after_seconds`: how long to wait, from 10 to 540.
+- `auto_approve_never`: the kinds of question that always wait. Default: `settings_change`, `plugin_disable` and `force_push`. You can add `recursive_delete`, `key_file` and `commit_scan`; `[]` excludes nothing.
+
+If you have your own config from an older version, this is on for you too, with these defaults.
+
+Good to know:
+
+- Questions about calls the guard couldn't check completely always wait, and so does everything while the config is broken.
+- Only the guard's own questions are approved, not Claude Code's other permission prompts. But if one of your own "ask" rules covers the same call, the single prompt answers both, so it is approved too.
+- Every automatic approval is logged first, with the reason, the waiting time and the purpose Claude stated beforehand. If it can't be logged, it isn't approved. The stated purpose is Claude's own claim, not proof.
+- If you approve a command yourself and it's still running when the time is up, it gets an `AUTO` line too. When it ends, a `MANUAL` line corrects that.
+
+To review these calls, type `/guard-log-review auto`. With side-pane installed, its Audit tab opens by itself and shows them.
+
 ## The logs
 
-Each session writes to `~/.claude/audit/YYYY-MM/<session id>.log`, one line per action: time, session id, what happened (`ok`, `FAIL`, `DENY` or `ASK`), tool, folder, and the command or file name (never file contents). Secrets that look like keys, tokens or passwords are replaced by `[REDACTED]` first, but other formats can slip through, so treat the logs as private.
+Each session writes to `~/.claude/audit/YYYY-MM/<session id>.log`, one line per action: time, session id, what happened (`ok`, `FAIL`, `DENY`, `ASK`, `AUTO` or `MANUAL`), tool, folder, and the command or file name (never file contents). Secrets that look like keys, tokens or passwords are replaced by `[REDACTED]` first, but other formats can slip through, so treat the logs as private.
 
 Only the four newest month folders are kept. When a fifth month starts, the oldest folder is deleted.
 
 The log is for looking things up afterwards. It isn't complete (file reads, searches and what a script did inside aren't logged) and it isn't tamper-proof.
 
-To watch the current session's log live, install the [side-pane](../side-pane) plugin from the same marketplace: its Audit tab reads this log (only the current session's file) and shows the DENY, ASK and FAIL lines. side-pane needs this plugin for that tab; this plugin works fine without side-pane.
+To watch the current session's log live, install the [side-pane](../side-pane) plugin from the same marketplace: its Audit tab reads this log (only the current session's file) and shows the DENY, ASK, AUTO and FAIL lines. side-pane needs this plugin for that tab; this plugin works fine without side-pane.
 
 ## Reviewing what the guard did
 
-Type `/guard-log-review`, optionally with `deny` (default), `ask` or `both`, and a period: `today`, `7d`, `30d`, `this month`, `all`. It reads every session's log, including closed ones, and explains the results in plain language. It only suggests changes; it edits nothing unless you ask.
+Type `/guard-log-review`, optionally with `deny` (default), `ask`, `auto` (questions approved because you didn't answer) or `both` (deny and ask), and a period: `today`, `7d`, `30d`, `this month`, `all`. It reads every session's log, including closed ones, and explains the results in plain language. It only suggests changes; it edits nothing unless you ask.
 
 ## If something goes wrong
 
@@ -76,19 +96,20 @@ Type `/guard-log-review`, optionally with `deny` (default), `ask` or `both`, and
 
 ### The hooks
 
-The plugin's `hooks/hooks.json` registers three hooks. Each runs `python -I -S` (isolated mode: no user site packages, no `PYTHONPATH`) on a script in `scripts/`, found through `${CLAUDE_PLUGIN_ROOT}`.
+The plugin's `hooks/hooks.json` registers four hooks. Each runs `python -I -S` (isolated mode: no user site packages, no `PYTHONPATH`) on a script in `scripts/`, found through `${CLAUDE_PLUGIN_ROOT}`.
 
 - **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep and Glob. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). It stops looking through a very long command after 3 seconds, and through a commit after 5, and asks you instead. Errors it catches itself, including malformed input, become "ask". Other tools (MCP servers, web access) are not checked.
+- **`auto_approve.py`**, on `PermissionRequest` for the same tools. For a question that may be approved automatically, `guard.py` leaves a small pending note in `~/.claude/guard-and-audit/pending` (a fingerprint of the call, its id, the reason; never the command). Without a note this script does nothing. With one, it waits next to the open prompt, checks that the call hasn't been answered and the config still allows it, writes the `AUTO` line, and approves. Any error means no approval. Whether you answered is read from Claude Code's conversation file, whose format isn't documented and could change.
 - **`audit.py`**, on `PostToolUse` and `PostToolUseFailure` for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. It runs in the background, never delays Claude, blocks nothing, and silently skips a line it can't write.
-- **`hooklib.py`** is a library both scripts use: secret redaction, and the log writer. Hooks and subagents of one session can write at the same moment, so writers take turns through a lock file (`~/.claude/audit/.lock`). A writer waits at most 2 seconds, then skips its line, so a stuck lock never holds up the guard. The guard prints its answer before it writes the log line.
+- **`hooklib.py`** is a library the scripts use: secret redaction, the pending notes, and the log writer. Hooks and subagents of one session can write at the same moment, so writers take turns through a lock file (`~/.claude/audit/.lock`). A writer waits at most 2 seconds, then skips its line, so a stuck lock never holds up the guard. The guard prints its answer before it writes the log line.
 
 ### The guard's checks
 
 | Check | What it does |
 |---|---|
 | A. Private folders | Blocks reading, listing or changing the folders in `private_folders`, including through relative paths, junctions and symlinks |
-| B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key |
-| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free. Exception: running a `.py` script that really lives in `~/.claude/plugins/cache` as `python script.py <plain arguments>` (e.g. the image viewer) is allowed; any redirection, `$`, backticks, `..` escape or settings path as an argument is still checked |
+| B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key, and it asks if it can't look inside. A bare name in a command that is no file in the current folder (`k.key` in program code) is ignored |
+| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free, and so is staging an instruction file such as `CLAUDE.md` with a plain `git add`. Exception: running a `.py` script that really lives in `~/.claude/plugins/cache` as `python script.py <plain arguments>` (e.g. the image viewer) is allowed; any redirection, `$`, backticks, `..` escape or settings path as an argument is still checked |
 | D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks when the target can't be worked out. Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
 | E. Dangerous commands | Blocks skipping git's safety checks, running a download straight in a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
 | F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
@@ -108,12 +129,13 @@ The plugin's folder and `~/.claude/guard-and-audit` are always self-protected, e
 | File | What it is |
 |---|---|
 | `scripts/guard.py` | The guard |
+| `scripts/auto_approve.py` | Approves unanswered questions after the waiting time |
 | `scripts/audit.py` | The activity logger |
-| `scripts/hooklib.py` | Redaction and the per-session log writer |
+| `scripts/hooklib.py` | Redaction, pending notes and the per-session log writer |
 | `scripts/guard.config.json` | The default config |
-| `hooks/hooks.json` | Registers the three hooks |
+| `hooks/hooks.json` | Registers the four hooks |
 | `skills/guard-log-review/SKILL.md` | The review skill |
-| `tests/test_guard.py`, `tests/test_hooklib.py` | Regression tests; run from the plugin's folder with `python -I -S tests/test_guard.py` and `python -I -S tests/test_hooklib.py`. They use throw-away folders and `tests/test_config.json`, never your own config or logs |
+| `tests/test_guard.py`, `tests/test_hooklib.py`, `tests/test_auto_approve.py` | Regression tests; run each from the plugin's folder, e.g. `python -I -S tests/test_guard.py`. They use throw-away folders and `tests/test_config.json`, never your own config or logs |
 
 ## License
 

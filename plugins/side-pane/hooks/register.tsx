@@ -246,11 +246,15 @@ const tabFor = (text: string): string => {
   return FILES
 }
 
-// Audit tab: reads the audit log written by the guard-and-audit plugin (audit.py
-// and guard.py), one file per session: ~/.claude/audit/YYYY-MM/<session id>.log, one
-// tab-separated line per action: time, session id, ok|FAIL|DENY|ASK, tool,
+// Audit tab: reads the audit log written by the guard-and-audit plugin (audit.py,
+// guard.py and auto_approve.py), one file per session: ~/.claude/audit/YYYY-MM/<session id>.log, one
+// tab-separated line per action: time, session id, ok|FAIL|DENY|ASK|AUTO|MANUAL, tool,
 // folder, command or file, tool_use_id, and for guard lines "# reason".
-type AuditEvent = { time: string; status: 'FAIL' | 'DENY' | 'ASK'; tool: string; what: string; why: string }
+// AUTO = the guard asked, nobody answered in time, and the call was approved
+// automatically. MANUAL = a correction: that approval was the person's own after all.
+type AuditStatus = 'FAIL' | 'DENY' | 'ASK' | 'AUTO'
+const isAuditStatus = (s: unknown): s is AuditStatus => s === 'FAIL' || s === 'DENY' || s === 'ASK' || s === 'AUTO'
+type AuditEvent = { time: string; status: AuditStatus; tool: string; what: string; why: string }
 
 // Only the end of a session's log is read: a long session's log can be large.
 const TAIL_BYTES = 256 * 1024
@@ -284,21 +288,28 @@ const readLogFile = async ($: any, path: string): Promise<AuditEvent[]> => {
     const { size } = await $.fs.stat(path)
     const offset = Math.max(0, size - TAIL_BYTES)
     const text: string = await $.fs.read(path, { offset, length: size - offset })
-    const out: AuditEvent[] = []
+    const out: (AuditEvent & { id: string })[] = []
     const all = text.split('\n')
+    const byHand = new Set<string>() // call ids whose AUTO line was corrected
     if (offset > 0) all.shift() // the first line of a tail may be cut
     for (const line of all) {
       const f = line.replace(/\r$/, '').split('\t')
-      if (f.length < 6 || (f[2] !== 'FAIL' && f[2] !== 'DENY' && f[2] !== 'ASK')) continue
+      const status = f[2]
+      if (status === 'MANUAL' && f[6]) byHand.add(f[6])
+      if (f.length < 6 || !isAuditStatus(status)) continue
       out.push({
+        id: f[6] ?? '',
         time: (f[0] ?? '').slice(11, 19),
-        status: f[2],
+        status,
         tool: clean(f[3]),
         what: clean(f[5]),
         why: clean((f[7] ?? '').replace(/^#\s*/, '')),
       })
     }
-    return out
+    // The corrected entries stay in the list, marked, so nothing auto-approved can be hidden by mistake.
+    return out.map(({ id, ...e }) =>
+      e.status === 'AUTO' && byHand.has(id) ? { ...e, why: `(probably approved by you) ${e.why}` } : e,
+    )
   } catch {
     return []
   }
@@ -309,8 +320,24 @@ const readLogFile = async ($: any, path: string): Promise<AuditEvent[]> => {
 const readAuditEvents = async ($: any): Promise<AuditEvent[]> => {
   const out: AuditEvent[] = []
   for (const path of await auditPaths($)) out.push(...(await readLogFile($, path)))
-  const seen = { FAIL: 0, DENY: 0, ASK: 0 }
+  const seen: Record<AuditStatus, number> = { FAIL: 0, DENY: 0, ASK: 0, AUTO: 0 }
   return out.reverse().filter(e => ++seen[e.status] <= MAX_AUDIT)
+}
+
+// The newest auto-approved call as one text ('' for none), to notice when another is added.
+const newestAuto = async ($: any): Promise<string> => {
+  const e = (await readAuditEvents($)).find(r => r.status === 'AUTO')
+  return e ? `${e.time} ${e.tool} ${e.what}` : ''
+}
+
+// How the Audit tab starts: with only AUTO entries when the pane opened by itself for
+// one, else with every status. The number changes each time the filters must start
+// afresh, because the list keeps its own filters while it stays drawn.
+let auditAutoOnly = false
+let auditView = 0
+const startAudit = (autoOnly: boolean) => {
+  auditAutoOnly = autoOnly
+  auditView++
 }
 
 // Every git call that only reads starts like this: it takes no lock that could make the
@@ -443,18 +470,26 @@ const isListed = async ($: any, path: string): Promise<boolean> =>
 
 export const register: Register = on => {
   // At session start: register /side-pane and start the timer. The pane is NOT
-  // opened here; it opens only when the user runs /side-pane or asks Claude to.
+  // opened here; it opens when the user runs /side-pane or asks Claude to, and by
+  // itself (on Audit) when a guard question was approved automatically.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[files|git|agents|audit|close]' })
+    // Newer versions of Claude Code refuse this name, because the plugin's skill already
+    // has it. That must not stop the rest, or the timer below would never start.
+    await $.command
+      .register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[files|git|agents|audit|close]' })
+      .catch(() => undefined)
 
     // One timer, every 5 s, that works only for the tab being shown:
     // - Audit (every other tick, so every 10 s): the log is written by other
-    //   hooks, so look at its size and redraw when it grew.
+    //   hooks, so look at its size and redraw when it grew. This one also works while
+    //   the tab is not showing: a new AUTO entry opens the pane on Audit.
     // - Agents (every tick): while an agent may be running (`watching`), redraw so
     //   its status and timer stay current; when none is running any more, redraw
     //   once more and stop until the next agent starts.
-    // With another tab showing, or the pane closed, it does nothing.
+    // Otherwise, with another tab showing or the pane closed, it does nothing.
     let seen = -1
+    // AUTO entries already there when the session starts or resumes don't open the pane.
+    let lastAuto = await newestAuto($).catch(() => '')
     let tick = 0
     $.clock.every(5000, async () => {
       tick++
@@ -462,12 +497,21 @@ export const register: Register = on => {
       const shown = (id: string) => open.some(p => p.id === id && p.isShown)
       let redraw = false
 
-      if (tick % 2 === 0 && shown(AUDIT)) {
+      if (tick % 2 === 0) {
         try {
           const size = await auditSize($)
           if (size !== seen) {
             seen = size
-            redraw = true
+            redraw = shown(AUDIT)
+            const auto = await newestAuto($)
+            if (auto && auto !== lastAuto) {
+              startAudit(true)
+              // Already on Audit: only the filter changes. Else open the pane there.
+              if (!shown(AUDIT)) await openPanes($, AUDIT)
+              redraw = true
+              $.ui.toast('The guard asked and nobody answered, so the call was approved automatically. See the Audit tab.')
+            }
+            lastAuto = auto
           }
         } catch {
           // the log cannot be checked: leave the tab as it is
@@ -527,6 +571,7 @@ export const register: Register = on => {
       return { text: 'Side pane closed.' }
     }
     const id = tabFor(e.args)
+    if (id === AUDIT) startAudit(false)
     const placed = await openPanes($, id)
     return { text: placed.isPlaced ? `Side pane opened on ${TITLES[id]}.` : notDrawn(placed.reason) }
   })
@@ -541,6 +586,7 @@ export const register: Register = on => {
       const asked = typeof call.args === 'string' ? call.args : ''
       if (wantsClose(asked)) await closePanes($)
       else {
+        if (tabFor(asked) === AUDIT) startAudit(false)
         const placed = await openPanes($, tabFor(asked))
         // The skill's own reply cannot know this, so tell the person here.
         if (!placed.isPlaced) $.ui.toast(notDrawn(placed.reason))
@@ -681,7 +727,7 @@ export const register: Register = on => {
     const rows = await readAuditEvents($)
     return (
       <Box flexDirection="column">
-        <Client key="audit" module="./audit.tsx" props={{ rows, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key={`audit-${auditView}`} module="./audit.tsx" props={{ rows, cols: bodyCols(e), autoOnly: auditAutoOnly }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })

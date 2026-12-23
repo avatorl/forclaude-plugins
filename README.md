@@ -30,7 +30,7 @@ Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugi
 
 **A safety net for Claude Code, and a diary of what it did.**
 
-- **The guard** looks at every shell command and file action *before* it happens. It blocks the risky ones: reading password and key files, touching folders you've marked private, deleting whole folders outside your project, wiping a disk, or committing a secret to git. It asks you first before anything that could switch it off, such as changing Claude's settings or disabling a plugin.
+- **The guard** looks at every shell command and file action *before* it happens. It blocks the risky ones: reading password and key files, touching folders you've marked private, deleting whole folders outside your project, wiping a disk, or committing a secret to git. It asks you first before anything that could switch it off, such as changing Claude's settings or disabling a plugin. If you don't answer some other question within a minute, it's approved for you and marked in the log; you can switch that off.
 - **The audit log** writes down what Claude ran, what failed, and what the guard blocked or asked about, in one file per session.
 - **`/guard-log-review`** explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
 
@@ -104,7 +104,7 @@ It opens when you type `/side-pane` (or ask Claude) and updates as Claude works,
 - **Files**: the files Claude has written or edited (with the lines added and removed), and an Explorer view of the session folder, switched with buttons. Press Enter to open one.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
 - **Agents**: every subagent Claude launched, whether it's still running, and how long it took.
-- **Audit**: the tool calls that failed, were blocked, or made the guard ask you first, as logged by [guard-and-audit](#guard-and-audit). Click a checkbox, or press `d`, `f` or `a`, to choose which of those you see.
+- **Audit**: the tool calls that failed, were blocked, made the guard ask you first, or were approved automatically because you didn't answer, as logged by [guard-and-audit](#guard-and-audit). The pane opens here by itself after an automatic approval. Click a checkbox, or press `d`, `f`, `a` or `u`, to choose which of those you see.
 
 You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane`.
 

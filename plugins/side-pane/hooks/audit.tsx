@@ -1,10 +1,11 @@
-// Audit tab: the client module that draws the list of failed, blocked and
-// asked-about tool calls. register.tsx reads the audit log and passes the rows.
+// Audit tab: the client module that draws the list of failed, blocked, asked-about
+// and automatically approved tool calls. register.tsx reads the audit log and passes the rows.
 import type { ClientModule } from 'claude-code'
 
-type Status = 'DENY' | 'FAIL' | 'ASK'
+type Status = 'DENY' | 'FAIL' | 'ASK' | 'AUTO'
 type Row = { time: string; status: Status; tool: string; what: string; why: string }
-type Props = { rows: Row[]; cols?: number }
+// autoOnly: start with only the AUTO entries shown.
+type Props = { rows: Row[]; cols?: number; autoOnly?: boolean }
 type On = Record<Status, boolean>
 type State = { sel: number; top?: number; on?: On }
 
@@ -37,18 +38,20 @@ const RED = '#ff6b6b'
 const ORANGE = '#ffa94d'
 const DARK = '#5c5c5c'
 const BLUE = '#74c0fc'
+const PURPLE = '#da77f2'
 const LIGHT = '#8a8a8a'
 const BRIGHT = '#d4d4d4'
 
 // The filter chips: their order, keys, colors and which start switched on.
-const ORDER: Status[] = ['DENY', 'FAIL', 'ASK']
-const KEY_OF: Record<string, Status> = { d: 'DENY', f: 'FAIL', a: 'ASK' }
-const COLOR: Record<Status, string> = { DENY: RED, FAIL: ORANGE, ASK: BLUE }
-const DEFAULT_ON: On = { DENY: true, FAIL: true, ASK: true }
+const ORDER: Status[] = ['DENY', 'FAIL', 'ASK', 'AUTO']
+const KEY_OF: Record<string, Status> = { d: 'DENY', f: 'FAIL', a: 'ASK', u: 'AUTO' }
+const COLOR: Record<Status, string> = { DENY: RED, FAIL: ORANGE, ASK: BLUE, AUTO: PURPLE }
+const DEFAULT_ON: On = { DENY: true, FAIL: true, ASK: true, AUTO: true }
+const AUTO_ON: On = { DENY: false, FAIL: false, ASK: false, AUTO: true }
 
 // Surface module: draws this session's blocked, asked and failed tool calls,
 // newest first. Up/Down move the selection, which scrolls the list. The chips in
-// the footer (click, or d / f / a) choose which statuses are listed.
+// the footer (click, or d / f / a / u) choose which statuses are listed.
 const Audit: ClientModule<Props, State> = (props, surface) => {
   const { Box, Text } = surface.elements
   const all = props.rows
@@ -56,9 +59,9 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   const width = known.length > 0 ? Math.max(8, Math.min(...known) - 1) : 40
 
   // Apply the filters; the chips count every entry, shown or not.
-  const on = surface.state?.on ?? DEFAULT_ON
+  const on = surface.state?.on ?? (props.autoOnly ? AUTO_ON : DEFAULT_ON)
   const rows = all.filter(r => on[r.status])
-  const counts: Record<Status, number> = { DENY: 0, FAIL: 0, ASK: 0 }
+  const counts: Record<Status, number> = { DENY: 0, FAIL: 0, ASK: 0, AUTO: 0 }
   for (const r of all) counts[r.status]++
 
   // Each entry's wrapped rows and height, and the rows the list may use.
@@ -111,7 +114,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
     })
   }
 
-  // Keys: d / f / a toggle a filter; arrows, page keys, Home and End move.
+  // Keys: d / f / a / u toggle a filter; arrows, page keys, Home and End move.
   surface.onKey(k => {
     const st = KEY_OF[k.key]
     if (st) return toggle(st)
@@ -159,7 +162,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
             </Text>
           ))}
         </Box>
-        <Text color={DARK}>{clipEnd('↑/↓ scroll · d/f/a toggle', width)}</Text>
+        <Text color={DARK}>{clipEnd('↑/↓ scroll · d/f/a/u toggle', width)}</Text>
         <Text color={DARK}>{clipEnd('Review with /guard-log-review', width)}</Text>
       </Box>
     )

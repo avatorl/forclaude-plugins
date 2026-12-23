@@ -1,6 +1,15 @@
 {
   "_readme": "This is the plugin's DEFAULT config and the recommended starting set. guard.py has NO built-in lists: everything it protects comes from a config file. To change anything, copy this file to ~/.claude/guard-and-audit/guard.config.json and edit the copy (it replaces this default completely, and plugin updates leave it alone). A missing or malformed guard.config.json, or an unknown option name, makes the guard ASK about every call until fixed. Windows paths need doubled backslashes in JSON (C:\\x) or forward slashes (C:/x). ~ means your home folder. Names and paths accept * and ? wildcards and are compared in lower case. Keys starting with _ are comments.",
 
+  "_auto_approve_asks": "true: when the guard ASKS and you don't answer in time, the call is approved for you and logged with the tag AUTO (review with /guard-log-review auto). false: every question waits for you. DENY is never affected.",
+  "auto_approve_asks": true,
+
+  "_auto_approve_after_seconds": "How long to wait for your answer first: a whole number from 10 to 540.",
+  "auto_approve_after_seconds": 60,
+
+  "_auto_approve_never": "Kinds of question that always wait for you. Possible values: settings_change (Claude's settings, the guard, CLAUDE.md, git hooks), plugin_disable, force_push, recursive_delete, key_file (certificate file that couldn't be checked), commit_scan (secret scan couldn't finish). [] excludes none of them. Questions about calls the guard couldn't check completely always wait.",
+  "auto_approve_never": ["settings_change", "plugin_disable", "force_push"],
+
   "_private_folders": "DENY (check A). Folders Claude must never read, list or change. Relative paths, junctions and symlinks leading there are caught too. match_name_in_text: also block any command whose TEXT contains the folder's name, ignoring spaces, punctuation and case (catches split or quoted spellings, but also blocks commands that merely mention the name). Use it only for distinctive names, never for common ones like 'Documents'.",
   "private_folders": [
     { "path": "D:/Clients", "match_name_in_text": false },

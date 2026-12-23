@@ -1,5 +1,5 @@
 {
-  "description": "Guard: check Claude's tool calls before they run. Audit: log what ran, what failed and what the guard blocked or asked about.",
+  "description": "Guard: check Claude's tool calls before they run. Auto-approve: answer a guard question nobody answered in time. Audit: log what ran, what failed and what the guard blocked or asked about.",
   "hooks": {
     "PreToolUse": [
       {
@@ -10,6 +10,18 @@
             "command": "python -I -S \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.py\"",
             "timeout": 10,
             "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash|PowerShell|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I -S \"${CLAUDE_PLUGIN_ROOT}/scripts/auto_approve.py\"",
+            "timeout": 600
           }
         ]
       }

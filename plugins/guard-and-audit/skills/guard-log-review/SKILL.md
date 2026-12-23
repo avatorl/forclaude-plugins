@@ -1,21 +1,22 @@
 ---
 name: guard-log-review
-description: Review what the Claude security guard (guard.py hook) has BLOCKED (deny) or ASKED about (ask), explain it in plain, non-technical language, and recommend guard improvements. Reads DENY/ASK lines from every session's log in ~/.claude/audit/YYYY-MM/*.log. Use when the user says "review guard log", "what did the guard block", "what was denied", "guard asks", "too many prompts", "guard false alarms", or "/guard-log-review".
-argument-hint: "[deny | ask | both] [today | 7d | 30d | this month | all]  (default: deny, all)"
+description: Review what the Claude security guard (guard.py hook) has BLOCKED (deny) or ASKED about (ask), and which questions were approved automatically because nobody answered (auto), explain it in plain, non-technical language, and recommend guard improvements. Reads DENY/ASK/AUTO lines from every session's log in ~/.claude/audit/YYYY-MM/*.log. Use when the user says "review guard log", "what did the guard block", "what was denied", "guard asks", "too many prompts", "guard false alarms", "what was auto-approved", or "/guard-log-review".
+argument-hint: "[deny | ask | auto | both] [today | 7d | 30d | this month | all]  (default: deny, all)"
 allowed-tools: PowerShell(Select-String*)
 ---
 
 # Review of the guard's log
 
 The security hook (`guard.py`, from the guard-and-audit plugin) writes a line to `~/.claude/audit/YYYY-MM/<session id>.log` every time
-it blocks ("DENY") or asks the user ("ASK"). audit.py writes `ok` / `FAIL` lines for tool calls that actually ran.
+it blocks ("DENY") or asks the user ("ASK"). auto_approve.py writes "AUTO" when nobody answered a question in time and it approved the
+call itself. audit.py writes "MANUAL" when an AUTO approval turned out to be the user's own, and it writes `ok` / `FAIL` lines for tool calls that actually ran.
 Each session has its own file, so always read ALL of the files (every session, closed ones included), never only the
 newest one. Only the four newest month folders are kept.
 Explain everything to someone who doesn't know PowerShell, git or programming.
 
 ## 0. Arguments
 
-- Mode: `deny` (default), `ask`, or `both` (do both sections, deny first).
+- Mode: `deny` (default), `ask`, `auto` (section 3c), or `both` (do both sections, deny first).
 - Period: `today`, `7d` / `30d` (last N days), `this month`, `all` (default). Filter by the time column.
 
 ## 1. Read the log (read-only, PowerShell tool)
@@ -24,10 +25,12 @@ Explain everything to someone who doesn't know PowerShell, git or programming.
 # deny mode
 Select-String -Path ~\.claude\audit\*\*.log -Pattern "`t(DENY)`t" | ForEach-Object { $_.Line }
 # ask mode (ok/FAIL lines are needed to see whether the user approved)
-Select-String -Path ~\.claude\audit\*\*.log -Pattern "`t(ASK|ok|FAIL)`t" | ForEach-Object { $_.Line }
+Select-String -Path ~\.claude\audit\*\*.log -Pattern "`t(ASK|AUTO|MANUAL|ok|FAIL)`t" | ForEach-Object { $_.Line }
+# auto mode
+Select-String -Path ~\.claude\audit\*\*.log -Pattern "`t(AUTO|MANUAL|ok|FAIL)`t" | ForEach-Object { $_.Line }
 ```
 
-Columns (tab-separated): `time | session id | DENY/ASK/ok/FAIL | tool | folder | command or file ([REDACTED] = hidden
+Columns (tab-separated): `time | session id | DENY/ASK/AUTO/MANUAL/ok/FAIL | tool | folder | command or file ([REDACTED] = hidden
 secret) | tool_use_id | # reason` (guard lines only have the reason). Older lines may have no
 tool_use_id. If nothing matches, say "The guard <blocked/asked about> nothing in <period>." and stop.
 
@@ -83,10 +86,13 @@ Be concrete: which check (A–F in guard.py), what to add or change, and the exp
 
 ## 3b. ASK mode
 
-Link each ASK to an `ok`/`FAIL` line with the same tool_use_id: present → the user **approved**; absent → **refused**
-(or cancelled). Old lines without ids: say approval is unknown.
+Link each ASK to an `ok`/`FAIL` line with the same tool_use_id: present → **approved**: automatically if there
+is also an AUTO line and no MANUAL line for that id, else by the user; absent → **refused**
+(or cancelled; Read, Grep and Glob calls are never logged as ok, so for those it is unknown). Old lines without ids: say approval is unknown.
 
 Analyse and report:
+Never count an automatic approval as the user's consent: it says nothing about whether the ask was needed.
+
 1. **Volume and bursts:** asks per day/session; bursts = 3+ asks within ~30 s, or the same reason repeated within a
    few seconds. Name the reasons causing them.
 2. **Likely unnecessary asks (false alarms):** asks approved almost every time with a harmless pattern (e.g. a
@@ -99,6 +105,20 @@ Analyse and report:
    incomplete because the repository is unknown when secrets are likely). Propose switching that specific case to
    deny, with the trade-off.
 4. **Internal errors** (`guard.py internal error`): always flag as a bug to fix, with the command type that caused it.
+
+## 3c. AUTO mode
+
+These calls ran without anyone saying yes, so review each one. The last column holds the guard's reason, how long it
+waited and Claude's stated purpose (its command description and last message). The purpose is Claude's claim: compare
+it with the command, and say so if they don't match. An AUTO line with a MANUAL line for the same id was probably
+approved by the user: list those separately, in one line.
+
+1. List the calls, riskiest first: what ran, in plain words; the guard's reason; the stated purpose; whether it ran
+   (`ok`), failed (`FAIL`) or has no record.
+2. For each: **fine** / **check this** (say what to look at, e.g. whether a folder is still there) / **should not have
+   been approved**.
+3. Propose settings where the evidence supports it: adding a kind to `auto_approve_never`, a longer
+   `auto_approve_after_seconds`, or `auto_approve_asks: false`.
 
 ## 4. Other security recommendations from the log
 
@@ -113,8 +133,8 @@ Add only those the log supports, e.g.:
 ## 5. Reply format
 
 Plain language; unavoidable technical words get a short explanation in brackets. Structure:
-1. **Summary:** "In <period> the guard blocked N / asked M times in K sessions (<date range>)."
-2. **Deny section** and/or **Ask section** as above; real risks first. At most 3 example commands per group,
+1. **Summary:** "In <period> the guard blocked N / asked M times (A approved automatically) in K sessions (<date range>)."
+2. **Deny**, **Ask** and/or **Auto section** as above; real risks first. At most 3 example commands per group,
    shortened to ~100 characters.
 3. **Proposed changes to guard.py** (numbered, concrete, each with benefit and trade-off).
 4. **Other recommendations** (only if any).

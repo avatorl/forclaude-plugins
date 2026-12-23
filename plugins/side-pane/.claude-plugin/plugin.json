@@ -1,7 +1,7 @@
 {
   "name": "side-pane",
-  "version": "2.12.0",
-  "description": "A live side pane for Claude Code with four tabs: Files (an Explorer of the session folder, and the files Claude edited), Git (git status, with commit and summary keys), Agents (subagents and how long they ran) and Audit (failed, blocked and asked-about tool calls).",
+  "version": "2.13.0",
+  "description": "A live side pane for Claude Code with four tabs: Files (an Explorer of the session folder, and the files Claude edited), Git (git status, with commit and summary keys), Agents (subagents and how long they ran) and Audit (failed, blocked, asked-about and automatically approved tool calls).",
   "author": {
     "name": "avatorl",
     "url": "https://github.com/avatorl"

@@ -7,6 +7,8 @@
 #  about to do. The script looks at it and gives one of three answers:
 #    - say nothing:   the action goes ahead (Claude's normal permission rules still apply).
 #    - "ask":         Claude Code stops and asks YOU to approve or refuse the action. This is an approval prompt, not a block.
+#                     If you don't answer within a minute, auto_approve.py approves it for you, unless it is one of the
+#                     kinds you excluded (see AUTOMATIC APPROVAL below).
 #    - "deny":        the action is blocked. Claude is told why and has to find another way. This is the only answer
 #                     that prevents something.
 #
@@ -40,6 +42,11 @@
 #  name) makes the guard ask about EVERY call, with the error as reason, until it is fixed, so deleting the file or a
 #  typo can't silently disable protection. The plugin's own folder and ~/.claude/guard-and-audit are always
 #  self-protected (check C): changing them asks you first.
+#
+#  AUTOMATIC APPROVAL OF UNANSWERED QUESTIONS
+#  Settings auto_approve_asks (on by default), auto_approve_after_seconds (60) and auto_approve_never (by default:
+#  changes to Claude's settings, switching plugins off, force pushes). When a question may be approved, this script
+#  leaves a pending note (see hooklib.py); auto_approve.py does the waiting and approving, and logs it as AUTO.
 #
 #  HOW IT IS WIRED (technical)
 #  Registered by the plugin's hooks/hooks.json under PreToolUse for the tools Bash, PowerShell, Read, Edit, Write,
@@ -162,6 +169,18 @@ CONFIG_FILE = find_config_file()
 CONFIG_DEFAULTS = {"private_folders": [], "self_protected_paths": [], "self_protected_file_names": [],
                    "self_protected_text": [], "secret_folders": [], "secret_file_names": [],
                    "secret_file_name_exceptions": [], "key_file_names": []}
+# Automatic approval of unanswered questions: the options and their values when the config doesn't mention them.
+AUTO_DEFAULTS = {"auto_approve_asks": True, "auto_approve_after_seconds": 60,
+                 "auto_approve_never": ["settings_change", "plugin_disable", "force_push"]}
+AUTO_SECONDS = (10, 540)   # allowed waiting times; the longest must stay below the hook's 600-second timeout
+# The kinds of question, recognized by a text in the reason. A reason that matches none (a guard problem, a broken
+# config, a command too long to check completely) means the call wasn't fully checked: it always waits for you.
+ASK_KINDS = [("settings_change", "Claude settings, hook scripts or git hooks"),
+             ("plugin_disable", "disables or removes a Claude Code plugin"),
+             ("force_push", "git force push"),
+             ("recursive_delete", "recursive delete"),
+             ("key_file", "could not be checked for a private key"),
+             ("commit_scan", "secret scan of this commit is incomplete")]
 # Old key names: using one is an error (asks about every call) so a renamed rule can't silently stop working.
 RENAMED_KEYS = {"extra_secret_file_names": "secret_file_names", "extra_secret_folders": "secret_folders"}
 
@@ -174,9 +193,11 @@ def config_path(p):
 def load_config():
     """Returns (settings, error). Missing, unreadable or malformed file = empty settings + error message (decide()
     then asks about every call, so deleting the file or a typo can't silently switch protection off)."""
-    cfg = {k: list(v) for k, v in CONFIG_DEFAULTS.items()}
+    broken = {k: list(v) for k, v in CONFIG_DEFAULTS.items()}
+    broken.update(AUTO_DEFAULTS, auto_approve_asks=False)       # an unusable config never approves anything
+    cfg = dict(broken, **AUTO_DEFAULTS)
     if not os.path.exists(CONFIG_FILE):
-        return cfg, f"guard.config.json is missing ({CONFIG_FILE}); reinstall the plugin or restore your own copy"
+        return broken, f"guard.config.json is missing ({CONFIG_FILE}); reinstall the plugin or restore your own copy"
     try:
         with open(CONFIG_FILE, encoding="utf-8-sig") as f:
             data = json.load(f)
@@ -185,7 +206,7 @@ def load_config():
         for key in data:
             if key in RENAMED_KEYS:
                 raise ValueError(f'"{key}" was renamed to "{RENAMED_KEYS[key]}"')
-            if not key.startswith("_") and key not in CONFIG_DEFAULTS:
+            if not key.startswith("_") and key not in CONFIG_DEFAULTS and key not in AUTO_DEFAULTS:
                 raise ValueError(f'unknown option "{key}" (comments must start with _)')
         for key in CONFIG_DEFAULTS:
             val = data.get(key, [])
@@ -198,9 +219,18 @@ def load_config():
                 elif not (isinstance(item, str) and item.strip()):
                     raise ValueError(f'"{key}" entries must be non-empty texts')
             cfg[key] = val
+        cfg.update({key: data[key] for key in AUTO_DEFAULTS if key in data})
+        if not isinstance(cfg["auto_approve_asks"], bool):
+            raise ValueError('"auto_approve_asks" must be true or false')
+        seconds, (low, high) = cfg["auto_approve_after_seconds"], AUTO_SECONDS
+        if type(seconds) is not int or not low <= seconds <= high:
+            raise ValueError(f'"auto_approve_after_seconds" must be a whole number from {low} to {high}')
+        never, kinds = cfg["auto_approve_never"], [k for k, _ in ASK_KINDS]
+        if not isinstance(never, list) or any(k not in kinds for k in never):
+            raise ValueError('"auto_approve_never" must be a list [ ... ] of: ' + ", ".join(kinds))
         return cfg, None
     except (OSError, ValueError) as e:
-        return {k: list(v) for k, v in CONFIG_DEFAULTS.items()}, f"guard.config.json can't be used ({e})"
+        return broken, f"guard.config.json can't be used ({e})"
 
 
 CONFIG, CONFIG_ERROR = load_config()
@@ -434,6 +464,19 @@ def read_only(seg):
         sub = next((x for x in w[1:] if not x.startswith("-")), "")
         return sub.lower() in READ_ONLY_GIT and not any(x.startswith("--output") for x in w)   # --output writes a file
     return prog in READ_ONLY_CMDS
+
+
+def only_stages(seg):
+    """True if this command part is a plain "git add ...": it copies files into git's list for the next commit and
+    changes none of them. Strict on purpose: no redirection, variable or command inside it."""
+    w = words(re.sub(r"[0-9]?>&[0-9]", " ", seg))
+    return (len(w) > 2 and w[0].lower().removesuffix(".exe") == "git" and w[1] == "add"
+            and not re.search(r"[<>$`(){}]", re.sub(r"[0-9]?>&[0-9]", " ", seg)))
+
+
+def instruction_file(path):
+    """True if a path is protected only for its file NAME (CLAUDE.md and the like), not for the folder it is in."""
+    return name_matches(path.rsplit("/", 1)[-1].lower(), CFG_NAMES) and not path_matches(path, CFG_PATHS)
 
 
 PLUGIN_CACHE = canon(os.path.join(HOME, ".claude", "plugins", "cache"))   # where installed plugins' files live
@@ -838,7 +881,12 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None):
             name = protected_path(p)
             if name:
                 results.append(("deny", f"command touches the private folder {name}"))
-            r = secret_check(p, unknown_cert="ask" if p != here else None)
+            # A bare name such as k.key that is no file in the current folder is almost always program code, not a key
+            # file, so it doesn't ask. It still asks when the current folder isn't certain, or when the name holds a
+            # wildcard or brace (*.key), because the shell may turn that into real files.
+            folder, _, name = p.rpartition("/")
+            not_a_file = known and folder == here and not re.search(r"[*?\[\]{}]", name) and not os.path.lexists(p)
+            r = secret_check(p, unknown_cert=None if p == here or not_a_file else "ask")
             if r:
                 results.append((r[0], "command touches a " + r[1]))
         # Running an installed plugin's script from the plugin cache is not a settings change (see plugin_cache_script):
@@ -849,6 +897,14 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None):
             cfg_seg = seg.replace(cs, " ", 1).lower()
             skip = resolve(cs, here)
             cfg_paths = [p for p in paths if p != skip]
+        # Staging an instruction file (git add CLAUDE.md) doesn't change it, so those files are left out of check C.
+        # Settings files, git hooks and everything in a protected folder still ask, and changing the file does too.
+        if only_stages(seg):
+            cfg_paths = [p for p in cfg_paths if not instruction_file(p)]
+            for c in path_candidates(seg):
+                r = resolve(c, here)
+                if r and instruction_file(r):
+                    cfg_seg = cfg_seg.replace(c.lower(), " ")
         if (not moved and (any(is_config(p) for p in cfg_paths) or (CFG_TEXT and CFG_TEXT.search(cfg_seg)))
                 and not read_only(seg)):
             results.append(("ask", "command may change Claude settings, hook scripts or git hooks"))
@@ -869,8 +925,30 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None):
     return results
 
 
+def ask_kind(reason):
+    """Which kind of question a reason belongs to (see ASK_KINDS), or None if the call wasn't fully checked."""
+    return next((kind for kind, text in ASK_KINDS if text in reason), None)
+
+
+def may_auto_approve(kinds, cfg):
+    """True if a question with these kinds may be approved when nobody answers. One excluded or unknown kind is enough
+    to make it wait for you."""
+    return bool(cfg["auto_approve_asks"] and kinds
+                and all(k and k not in cfg["auto_approve_never"] for k in kinds))
+
+
 def decide(d):
     """The guard's answer for one hook input: ("deny" | "ask", reason), or None to let the call go ahead."""
+    return strongest(findings(d))
+
+
+def strongest(results):
+    """The finding that counts: "deny" beats "ask"; within the same decision, the first one found."""
+    return next((r for r in results if r[0] == "deny"), results[0] if results else None)
+
+
+def findings(d):
+    """Everything the checks have to say about one hook input: a list of ("deny" | "ask", reason)."""
     tool, ti = d.get("tool_name", ""), d.get("tool_input") or {}
     cwd = canon(d.get("cwd") or os.getcwd())
     results = [("ask", CONFIG_ERROR + "; fix it, then calls are checked normally again")] if CONFIG_ERROR else []
@@ -902,8 +980,7 @@ def decide(d):
                 results.append(r)
             if writes and key in ("file_path", "notebook_path") and is_config(p):
                 results.append(("ask", f"edit to Claude settings, hook scripts or git hooks ({p})"))
-    # "deny" beats "ask"; within the same decision the first reason found is shown.
-    return next((r for r in results if r[0] == "deny"), results[0] if results else None)
+    return results
 
 
 def deny_hint(reason):
@@ -939,15 +1016,24 @@ def deny_hint(reason):
 
 def main():
     """Read the hook input, decide, print the answer for Claude Code, then write the decision to the log."""
-    d, r = {}, None
+    d, r, results = {}, None, []
     try:
         d = hooklib.read_hook_input()
-        r = decide(d)
+        results = findings(d)
+        r = strongest(results)
     except Exception as e:  # a bug in this script must never silently allow: ask the human instead
         r = ("ask", "the guard ran into a problem and could not check this call, so please judge it yourself "
                     f"(details: {type(e).__name__}: {e})")
     if r:
-        # The answer is printed first, so a slow log write can never delay it past the hook's timeout.
+        if r[0] == "ask":
+            try:
+                # The note must exist before Claude Code opens the prompt, so it is written before the answer.
+                kinds = sorted({ask_kind(reason) or "" for _, reason in results})
+                if may_auto_approve(kinds, CONFIG):
+                    hooklib.save_note(d, r[1], kinds)
+            except Exception:
+                pass  # without a note the question simply waits for you
+        # The answer is printed before the log line is written, so a slow log write can never delay it past the hook's timeout.
         # The symbol makes guard prompts easy to tell apart from Claude Code's own permission prompts.
         label = "⛔ GUARD DENIED" if r[0] == "deny" else "🔶 GUARD ASKS"
         msg = f"{label} (guard.py): {r[1]}"
@@ -957,10 +1043,8 @@ def main():
                                           "permissionDecisionReason": msg}}, sys.stdout)
         sys.stdout.flush()
         try:
-            ti = d.get("tool_input") or {}
-            what = ti.get("command") or ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or ti
             hooklib.append_log([d.get("session_id", ""), r[0].upper(), d.get("tool_name", ""), d.get("cwd", ""),
-                                hooklib.redact(str(what))[:2000], d.get("tool_use_id", ""),
+                                hooklib.redact(hooklib.call_text(d))[:2000], d.get("tool_use_id", ""),
                                 "# " + hooklib.redact(r[1])])
         except Exception:
             pass  # the log is diagnostic only; a failed write must not change the decision

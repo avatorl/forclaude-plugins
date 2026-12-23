@@ -2,7 +2,7 @@
 
 **A live side pane for Claude Code, so the things that matter never scroll away in a long session.**
 
-It does not open by itself: type `/side-pane` (or ask Claude to open it) when you want it. Once open, it updates as Claude works. It has four tabs:
+Type `/side-pane` (or ask Claude to open it) when you want it. It opens by itself in one case only: when a question from the [guard](../guard-and-audit) was approved automatically because nobody answered. Once open, it updates as Claude works. It has four tabs:
 
 - **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
@@ -42,17 +42,20 @@ Click anywhere in the pane to give it the keyboard (`Esc` hands it back). Up, do
 
 ### Audit
 
-Newest first. Each entry shows the status, the tool, the time, the guard's reason (for `DENY` and `ASK`) and the command or file. Long reasons and commands wrap to at most 5 rows each.
+Newest first. Each entry shows the status, the tool, the time, the guard's reason (for `DENY`, `ASK` and `AUTO`) and the command or file. Long reasons and commands wrap to at most 5 rows each.
 
 | Status | Meaning | Color |
 |---|---|---|
 | `DENY` | your guard blocked the call | red |
 | `FAIL` | the tool errored (the log has no error text, only that it failed) | orange |
 | `ASK` | your guard asked you before allowing it | blue |
+| `AUTO` | your guard asked, nobody answered in time, and the call was approved automatically; the entry also shows the purpose Claude stated. "(probably approved by you)" in front means the approval turned out to be yours | purple |
 
-The footer has a checkbox per status. Click one, or press `d`, `f` or `a`, to show or hide it. All three are on at first. Toggling returns the list to the newest entry. The top right shows the record count, or `↑ N more` once you have scrolled. `↓ N more` appears under the last visible entry while more follow.
+**The pane opens by itself for `AUTO`.** When a new `AUTO` entry appears, the pane opens on Audit within about 10 seconds, showing only `AUTO` entries, with a short notification. Press `d`, `f` or `a` to bring the others back. If Audit is already showing, only the filter changes. To stop this, set `auto_approve_asks` to `false` in the guard's config.
 
-The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session id>.log` (and last month's folder, for a session that crosses into a new month), at most the last 256 KB of it, and shows up to 100 entries per status. Other sessions' logs are never opened. A log in the older one-file-per-month layout (`YYYY-MM.log`) is not read. It covers the tools your hooks log (Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit). While the tab is showing, it checks the log every 10 seconds and redraws when the log has grown. It does nothing while another tab is showing or the pane is closed.
+The footer has a checkbox per status. Click one, or press `d`, `f`, `a` or `u` (for `AUTO`), to show or hide it. All four are on when you open the tab yourself. Toggling returns the list to the newest entry. The top right shows the record count, or `↑ N more` once you have scrolled. `↓ N more` appears under the last visible entry while more follow.
+
+The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session id>.log` (and last month's folder, for a session that crosses into a new month), at most the last 256 KB of it, and shows up to 100 entries per status. Other sessions' logs are never opened. A log in the older one-file-per-month layout (`YYYY-MM.log`) is not read. It covers the tools your hooks log (Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit). It checks the log's size every 10 seconds and redraws when the log has grown. While another tab is showing or the pane is closed, it only looks for new `AUTO` entries.
 
 The footer's last line suggests `/guard-log-review`, a skill that explains blocked calls. It comes with the [guard-and-audit](../guard-and-audit) plugin.
 
