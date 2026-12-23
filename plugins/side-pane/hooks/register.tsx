@@ -224,6 +224,45 @@ const openPanes = async ($: CanOpen & CanClose, focusId: string = FILES) => {
   return $.ui.open({ id: focusId, title: TITLES[focusId], backgroundColor: BG, focus: true })
 }
 
+// Opens the four tabs when a session starts. Unlike openPanes it never asks for
+// focus: that would take the keyboard from a person who is about to type.
+// Without focus the newest tab is the one that shows, so Files is opened last (and is
+// therefore the last tab in the row until the pane is opened again with /side-pane).
+const openAtStart = async ($: CanOpen & CanClose) => {
+  for (const id of TABS) await $.ui.close({ id }).catch(() => undefined)
+  for (const id of [GIT, AGENTS, AUDIT, FILES]) await $.ui.open({ id, title: TITLES[id], backgroundColor: BG })
+}
+
+// Whether the pane opens by itself when a session starts. The choice is kept in the
+// plugin's own saved storage, so it holds for every later session. On unless the
+// person turned it off; storage that cannot be read counts as on.
+const AUTO_OPEN = 'autoOpen'
+const isAutoOpen = async ($: any): Promise<boolean> => (await $.store.get(AUTO_OPEN).catch(() => undefined)) !== false
+
+// What a request says about opening at start: `auto-open on`, `auto-open off`, or
+// `auto-open` alone, which only asks for the current setting. undefined when the
+// request is about something else.
+const autoOpenAsked = (text: string): 'on' | 'off' | 'show' | undefined => {
+  const m = /^\s*auto-?open\b\s*(.*?)\s*$/i.exec(text)
+  if (!m) return undefined
+  const word = (m[1] ?? '').toLowerCase()
+  return word === 'on' || word === 'off' ? word : 'show'
+}
+
+// Saves the choice (or just looks it up) and answers with a sentence for the person.
+const setAutoOpen = async ($: any, asked: 'on' | 'off' | 'show'): Promise<string> => {
+  if (asked !== 'show') {
+    try {
+      await $.store.set(AUTO_OPEN, asked === 'on')
+    } catch {
+      return 'The auto-open setting could not be saved, so nothing changed. Please try again.'
+    }
+  }
+  return (await isAutoOpen($))
+    ? 'Auto-open is on: the side pane opens when a session starts. To turn it off: /side-pane auto-open off'
+    : 'Auto-open is off: the side pane stays closed when a session starts. To turn it on: /side-pane auto-open on'
+}
+
 // Plain-language text for a pane that was accepted but not drawn.
 const notDrawn = (reason?: string) =>
   `The side pane was opened but cannot be shown in this window${reason ? ` (${reason})` : ''}. Try widening the window, or close it with /side-pane close and open it again.`
@@ -469,14 +508,14 @@ const isListed = async ($: any, path: string): Promise<boolean> =>
   (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
 
 export const register: Register = on => {
-  // At session start: register /side-pane and start the timer. The pane is NOT
-  // opened here; it opens when the user runs /side-pane or asks Claude to, and by
-  // itself (on Audit) when a guard question was approved automatically.
+  // At session start: register /side-pane, start the timer and open the pane, unless
+  // the person turned auto-open off. The pane also opens by itself (on Audit) when a
+  // guard question was approved automatically; auto-open does not affect that.
   on('session.start', async ($, e, next) => {
     // Newer versions of Claude Code refuse this name, because the plugin's skill already
     // has it. That must not stop the rest, or the timer below would never start.
     await $.command
-      .register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[files|git|agents|audit|close]' })
+      .register({ name: 'side-pane', description: 'Open the side pane, optionally on one tab', argumentHint: '[files|git|agents|audit|close|auto-open on|auto-open off]' })
       .catch(() => undefined)
 
     // One timer, every 5 s, that works only for the tab being shown:
@@ -551,6 +590,9 @@ export const register: Register = on => {
 
       if (redraw) $.ui.invalidate('ui.render')
     })
+    // Only where a person is at the prompt: a scripted run has no screen to draw on.
+    // A failure here must not disturb the start of the session.
+    if (e.isInteractive && (await isAutoOpen($))) await openAtStart($).catch(() => undefined)
     return next(e)
   })
 
@@ -564,8 +606,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // /side-pane [files|git|agents|audit|close]
+  // /side-pane [files|git|agents|audit|close|auto-open on|auto-open off]
   on('command.run', { command: 'side-pane' }, async ($, e) => {
+    const auto = autoOpenAsked(e.args)
+    if (auto) return { text: await setAutoOpen($, auto) }
     if (wantsClose(e.args)) {
       await closePanes($)
       return { text: 'Side pane closed.' }
@@ -579,12 +623,15 @@ export const register: Register = on => {
   // The side-pane skill: when Claude calls it, the pane is opened or closed here,
   // on the Skill tool call itself. A hook on the skill's text would not run when
   // Claude Code finds the skill already loaded and skips expanding it again.
-  // `args` is the tab asked for (audit, files, git, agents) or `close`.
+  // `args` is the tab asked for (audit, files, git, agents), `close`, or
+  // `auto-open on` / `auto-open off`, which changes the setting and leaves the pane as it is.
   on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
     const call = e as unknown as { skill?: unknown; args?: unknown }
     if (typeof call.skill === 'string' && /^(side-pane:)?side-pane$/.test(call.skill)) {
       const asked = typeof call.args === 'string' ? call.args : ''
-      if (wantsClose(asked)) await closePanes($)
+      const auto = autoOpenAsked(asked)
+      if (auto) $.ui.toast(await setAutoOpen($, auto))
+      else if (wantsClose(asked)) await closePanes($)
       else {
         if (tabFor(asked) === AUDIT) startAudit(false)
         const placed = await openPanes($, tabFor(asked))

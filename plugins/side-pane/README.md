@@ -2,7 +2,7 @@
 
 **A live side pane for Claude Code, so the things that matter never scroll away in a long session.**
 
-Type `/side-pane` (or ask Claude to open it) when you want it. It opens by itself in one case only: when a question from the [guard](../guard-and-audit) was approved automatically because nobody answered. Once open, it updates as Claude works. It has four tabs:
+It opens by itself when a session starts (you can [turn that off](#opening-and-closing-it)), and you can open or close it at any time with `/side-pane` or by asking Claude. It also opens when a question from the [guard](../guard-and-audit) was approved automatically because nobody answered. Once open, it updates as Claude works. It has four tabs:
 
 - **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
@@ -30,6 +30,7 @@ Then restart Claude Code, or run `/reload-plugins`.
 
 - `/side-pane` opens the pane on Files. `/side-pane git`, `/side-pane agents` or `/side-pane audit` opens it on another tab. `/side-pane close` closes it.
 - Or just ask Claude: "open the Agents tab", "open side pane", "close pane". The plugin's `side-pane` skill does it for you.
+- **Opening at start:** the pane opens on its own in every new session. To stop that, type `/side-pane auto-open off` or ask Claude to "disable side pane auto-open"; `/side-pane auto-open on` brings it back, and `/side-pane auto-open` shows the current setting. Your choice is saved for all later sessions. At start the pane shows Files (placed last in the row of tabs) and does not take the keyboard. It needs a wide window: Claude Code shows it only from 144 columns (110 if you have opened the pane yourself before and not closed it by hand since). In a narrower window it waits until you widen the window or type `/side-pane`.
 - Closing any tab with its X button closes the whole pane.
 
 Opening a tab asks for focus, and Claude Code refuses that while your prompt holds text. If you ask while typing, the pane opens but another tab may stay in front.
@@ -51,7 +52,7 @@ Newest first. Each entry shows the status, the tool, the time, the guard's reaso
 | `ASK` | your guard asked you before allowing it | blue |
 | `AUTO` | your guard asked, nobody answered in time, and the call was approved automatically; the entry also shows the purpose Claude stated. "(probably approved by you)" in front means the approval turned out to be yours | purple |
 
-**The pane opens by itself for `AUTO`.** When a new `AUTO` entry appears, the pane opens on Audit within about 10 seconds, showing only `AUTO` entries, with a short notification. Press `d`, `f` or `a` to bring the others back. If Audit is already showing, only the filter changes. To stop this, set `auto_approve_asks` to `false` in the guard's config.
+**The pane opens by itself for `AUTO`.** When a new `AUTO` entry appears, the pane opens on Audit within about 10 seconds, showing only `AUTO` entries, with a short notification. Press `d`, `f` or `a` to bring the others back. If Audit is already showing, only the filter changes. This happens even with auto-open at start turned off. To stop this, set `auto_approve_asks` to `false` in the guard's config.
 
 The footer has a checkbox per status. Click one, or press `d`, `f`, `a` or `u` (for `AUTO`), to show or hide it. All four are on when you open the tab yourself. Toggling returns the list to the newest entry. The top right shows the record count, or `↑ N more` once you have scrolled. `↓ N more` appears under the last visible entry while more follow.
 

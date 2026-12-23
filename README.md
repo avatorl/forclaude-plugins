@@ -99,14 +99,14 @@ Nothing leaves your computer. The plugin has no network access and sends no tele
 
 **A live pane beside your chat that keeps track of what Claude is doing.**
 
-It opens when you type `/side-pane` (or ask Claude) and updates as Claude works, with four tabs:
+It opens when a session starts and updates as Claude works, with four tabs:
 
 - **Files**: the files Claude has written or edited (with the lines added and removed), and an Explorer view of the session folder, switched with buttons. Press Enter to open one.
 - **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
 - **Agents**: every subagent Claude launched, whether it's still running, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, made the guard ask you first, or were approved automatically because you didn't answer, as logged by [guard-and-audit](#guard-and-audit). The pane opens here by itself after an automatic approval. Click a checkbox, or press `d`, `f`, `a` or `u`, to choose which of those you see.
 
-You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane`.
+You can ask Claude to "open the Agents tab" or "close pane", or type `/side-pane`. If you'd rather it didn't open by itself at the start, type `/side-pane auto-open off`.
 
 **Why you might want it:** in a long session, the important things (a blocked command, a file that changed, an agent still running) scroll out of sight. This keeps them in view.
 
