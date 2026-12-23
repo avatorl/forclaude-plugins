@@ -141,6 +141,10 @@ try {
     $limitCount = [regex]::Matches($limitRaw, [regex]::Escape("$esc[38;5;16;48;5;196mlimit reached$esc[0m")).Count
     if ($limitCount -ne 2) { throw "Both windows should show 'limit reached' in black on red: $limitRaw" }
 
+    # The rest of the calendar, from the "now" marker to the end, stays red in both windows.
+    $redRest = [regex]::Matches($limitRaw, "$esc\[31m$([char]0x25C6)$cell+$esc\[0m $esc\[38;5;16;48;5;196m").Count
+    if ($redRest -ne 2) { throw "The rest of both calendars should be red when the limit is reached: $limitRaw" }
+
     # Completing message C's line must add it on the next (incremental) refresh.
     [System.IO.File]::AppendAllText($transcriptPath, "`n")
     $plain = Invoke-StatusLine $payload

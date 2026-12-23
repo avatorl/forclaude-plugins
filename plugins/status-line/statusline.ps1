@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.6.4
+# Version: 1.6.5
 #
 # Claude Code runs this script on every status line refresh and pipes a JSON payload
 # (model, context window, cost, rate limits, workspace...) to its stdin. The script
@@ -31,7 +31,7 @@
 #     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.6.4'
+$script:StatuslineVersion = '1.6.5'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -1054,9 +1054,9 @@ function Get-PaceMeter($UsedPercentage, [double]$SecondsLeft, [double]$WindowSec
     $future = $script:Unused
     $rst = $script:Reset
 
-    # Allowance used up: red marker, and black-on-red "limit reached" instead of a gap.
+    # Allowance used up: the marker and all remaining slots are red, and black-on-red "limit reached" replaces the gap.
     if ($used -ge 100) {
-        $cal = "$past$($char * $nowIndex)$rst$($script:Red)$($script:NowMarker)$rst$future$($char * $futureCount)$rst"
+        $cal = "$past$($char * $nowIndex)$rst$($script:Red)$($script:NowMarker)$($char * $futureCount)$rst"
         return "$cal $($script:LimitReached)limit reached$rst"
     }
 
