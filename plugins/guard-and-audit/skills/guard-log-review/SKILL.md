@@ -54,6 +54,7 @@ updates. Changes to guard.py itself are changes to the plugin; if the user asks 
 | `credentials folder` | a folder where programs keep saved logins (SSH, AWS, Azure, GitHub) | someone with these can log in as you |
 | `secrets file`, `private key file` | a file meant for passwords or keys (.env, SSH key, key bundle) | passwords/keys exposed; must be changed afterwards |
 | `recursive delete outside the project` | deleting a whole folder outside the project | permanent loss of files |
+| `blocked site` | a website the user put off limits (`blocked_sites` in the guard's config), or an address or page script that mentions it | Claude could read or act in an account the user is signed in to there |
 | `git --no-verify`, `git commit -n`, `core.hooksPath` | saving/uploading work with the safety checks switched off | passwords or private folders uploaded unchecked |
 | `download piped …`, `download executed …` | running a script from the internet unseen | anything the script's author wants runs on your PC |
 | `disk formatting` | wiping a disk | everything on it lost |

@@ -31,6 +31,8 @@
 #       command line (which could switch this guard off) ask.
 #    F. Committing secrets: before "git commit", the content about to be saved is scanned for real keys and tokens.
 #       If the scan itself fails or can't cover everything, you are asked instead of it silently passing.
+#    G. Blocked websites: opening a site you list in guard.config.json in Claude in Chrome, or fetching it with
+#       WebFetch, is blocked.
 #
 #  Where several checks fire, "deny" always wins over "ask".
 #
@@ -50,7 +52,8 @@
 #
 #  HOW IT IS WIRED (technical)
 #  Registered by the plugin's hooks/hooks.json under PreToolUse for the tools Bash, PowerShell, Read, Edit, Write,
-#  MultiEdit, NotebookEdit, Grep and Glob (not for other tools or MCP servers). Run as
+#  MultiEdit, NotebookEdit, Grep, Glob and WebFetch, and for three Claude in Chrome tools: navigate, javascript_tool and
+#  browser_batch (not for other tools or MCP servers). Run as
 #      python -I -S "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py"
 #  with "onFailure": "block": if this script can't start, crashes or takes longer than its 10-second timeout, Claude
 #  Code blocks the tool call instead of letting it through ("fail closed"). Bugs caught inside the script become "ask".
@@ -168,7 +171,7 @@ def find_config_file():
 CONFIG_FILE = find_config_file()
 CONFIG_DEFAULTS = {"private_folders": [], "self_protected_paths": [], "self_protected_file_names": [],
                    "self_protected_text": [], "secret_folders": [], "secret_file_names": [],
-                   "secret_file_name_exceptions": [], "key_file_names": []}
+                   "secret_file_name_exceptions": [], "key_file_names": [], "blocked_sites": []}
 # Automatic approval of unanswered questions: the options and their values when the config doesn't mention them.
 AUTO_DEFAULTS = {"auto_approve_asks": True, "auto_approve_after_seconds": 60,
                  "auto_approve_never": ["settings_change", "plugin_disable", "force_push"]}
@@ -188,6 +191,21 @@ RENAMED_KEYS = {"extra_secret_file_names": "secret_file_names", "extra_secret_fo
 def config_path(p):
     """A path from the config file: ~ and %VARIABLES% / $VARIABLES expanded."""
     return os.path.expanduser(os.path.expandvars(p))
+
+
+def site_pattern(entry):
+    """A "blocked_sites" entry -> the search pattern that finds that site in a web address or in program code.
+    "example.com", "www.example.com" and "https://example.com/page" all mean example.com and everything under it
+    (login.example.com). Raises ValueError for an entry that isn't a site, so a typo can't silently protect nothing."""
+    site = re.sub(r"^[a-z][a-z0-9+.-]*://", "", entry.strip().lower())
+    site = re.split(r"[/?#:]", site)[0].strip(".").removeprefix("www.")
+    if not re.fullmatch(r"[\w*-]+(\.[\w*-]+)+", site) or not re.search(r"\w", site):
+        raise ValueError(f'"blocked_sites" entry "{entry}" is not a site name such as example.com')
+    # Names with non-English letters also have a plain-letter spelling (xn--...), which browsers accept too.
+    spellings = {site} if site.isascii() else {site, site.encode("idna").decode("ascii")}
+    names = "|".join(re.escape(s).replace(r"\*", "[a-z0-9.-]*") for s in sorted(spellings))
+    # Whole names only: neither my-example.com nor example.com.other.net is example.com.
+    return re.compile(rf"(?<![\w-])(?:{names})(?![\w-]|\.\w)")
 
 
 def load_config():
@@ -218,6 +236,8 @@ def load_config():
                         raise ValueError('each "private_folders" entry needs a "path" text')
                 elif not (isinstance(item, str) and item.strip()):
                     raise ValueError(f'"{key}" entries must be non-empty texts')
+                elif key == "blocked_sites":
+                    site_pattern(item)                      # raises an error if it isn't a site name
             cfg[key] = val
         cfg.update({key: data[key] for key in AUTO_DEFAULTS if key in data})
         if not isinstance(cfg["auto_approve_asks"], bool):
@@ -842,6 +862,47 @@ def commit_scan(cmd, cwd, powershell):
 
 
 # =====================================================================================================================
+#  CHECK G: blocked websites
+# =====================================================================================================================
+#  Sites in "blocked_sites" can't be opened in Claude in Chrome or fetched with WebFetch. The site's name is looked for
+#  ANYWHERE in the address, so a link that leads there through another site (search?q=example.com, a redirect address,
+#  a web archive) is blocked too. Code that Claude runs in a page (javascript_tool) is blocked if it names the site.
+#  Limits: most browser actions carry only a tab number, so the guard can't see that a click or a redirect leads to a
+#  blocked site, or that a tab already shows one. Shell commands (curl, opening an address from a terminal) are not
+#  checked either.
+
+BLOCKED_SITES = [(entry, site_pattern(entry)) for entry in CONFIG["blocked_sites"]]
+CHROME = "mcp__claude-in-chrome__"
+
+
+def blocked_site(text):
+    """The configured name of a blocked site that appears in the text, else None. Spellings a browser would accept are
+    undone first: %-codes (twice, for an address inside an address), look-alike full-width letters, line breaks."""
+    import unicodedata, urllib.parse   # loaded only here: most calls are not web calls, and the guard must start fast
+    text = str(text)
+    plain = urllib.parse.unquote(urllib.parse.unquote(text))
+    plain = re.sub(r"[\t\r\n\u00ad\u200b]", "", unicodedata.normalize("NFKC", plain)).replace("\u3002", ".")
+    # The unchanged text is searched too: in code, joining lines could glue a site's name to the next word.
+    return next((name for name, rx in BLOCKED_SITES if rx.search(plain.lower()) or rx.search(text.lower())), None)
+
+
+def check_web(tool, ti):
+    """Check G for one web tool call. browser_batch holds a list of browser actions; each is checked as its own call."""
+    tool = tool.removeprefix(CHROME)
+    if not isinstance(ti, dict):
+        text = json.dumps(ti, ensure_ascii=False)              # unexpected layout: look through all of it
+    elif tool == "browser_batch":
+        actions = ti.get("actions")
+        if isinstance(actions, list) and all(isinstance(a, dict) for a in actions):
+            return [r for a in actions for r in check_web(str(a.get("name", "")), a.get("input") or {})]
+        text = json.dumps(actions, ensure_ascii=False)
+    else:
+        text = ti.get({"navigate": "url", "WebFetch": "url", "javascript_tool": "text"}.get(tool, "")) or ""
+    name = blocked_site(text)
+    return [("deny", f"blocked site {name}")] if name else []
+
+
+# =====================================================================================================================
 #  Putting it together
 # =====================================================================================================================
 
@@ -959,6 +1020,8 @@ def findings(d):
             r = commit_scan(cmd, cwd, tool == "PowerShell")
             if r:
                 results.append(r)
+    elif tool == "WebFetch" or tool.startswith(CHROME):
+        results += check_web(tool, ti)
     else:
         # File tools: check every argument that names a file, folder or search location.
         writes = tool in ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -1001,6 +1064,10 @@ def deny_hint(reason):
         return ("This folder is private and must not be read, listed or changed, and a command that merely mentions "
                 "its name is blocked too. Do not retry or work around it (other commands, helper scripts, "
                 "variables); ask the user.")
+    if reason.startswith("blocked site"):
+        return ("The user has put this website off limits. Do not open it another way (links, redirects, search "
+                "results, scripts, shell commands, another browser) and do not use a tab that already shows it; ask the "
+                "user. An address that only mentions the site, such as a web search for its name, is blocked too.")
     if "recursive delete" in reason:
         return ("Recursive deletes are only allowed inside the project folder. Delete specific files, or ask the "
                 "user to delete this folder.")

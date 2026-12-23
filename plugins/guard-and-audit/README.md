@@ -4,7 +4,7 @@
 
 When Claude works for you, it can read files, run commands and change things. This plugin adds:
 
-- **The guard.** It looks at every action *before* it happens and blocks the risky ones: reading a file full of passwords, touching a folder you've marked private, deleting a whole folder outside your project, wiping a disk, or saving a secret into git. It asks you first before anything that could switch the guard itself off, such as changing Claude's settings or disabling a plugin.
+- **The guard.** It looks at every action *before* it happens and blocks the risky ones: reading a file full of passwords, touching a folder you've marked private, opening a website you've put off limits, deleting a whole folder outside your project, wiping a disk, or saving a secret into git. It asks you first before anything that could switch the guard itself off, such as changing Claude's settings or disabling a plugin.
 - **Questions don't hold Claude up forever.** If you don't answer one of the guard's questions within a minute, it's approved for you and marked `AUTO` in the log. Changes to Claude's settings, switching off plugins and force pushes always wait for you. You can change that list, or [switch this off](#unanswered-questions).
 - **The audit log.** It writes down what Claude ran, what failed, and every time the guard blocked or asked. Each Claude session gets its own log file, so you can look back at exactly what one session did.
 - **A live view, if you also install [side-pane](../side-pane).** Its Audit tab shows this session's blocked, asked-about and failed actions as they happen, next to your chat. side-pane reads the log this plugin writes.
@@ -46,10 +46,23 @@ To change anything:
 Every option is explained inside the file. Good first changes:
 
 - Add your private folders to `private_folders`.
+- Add websites Claude must not open to `blocked_sites` (the list starts empty), for example your bank: `"blocked_sites": ["mybank.com"]`. See [Blocked websites](#blocked-websites) for what this can't catch.
 - Add your own secret file names to `secret_file_names`, for example `password.txt` or `*.kdbx`.
 - If you use a global git hooks folder, add it to `self_protected_paths`.
 
 If the config is missing or has a typo, the guard **asks about every action** until it's fixed, so a mistake never silently turns protection off. Changing your config file asks you first, so Claude can't quietly loosen it.
+
+## Blocked websites
+
+Claude can't open a site in `blocked_sites` through Claude in Chrome, or read it with its web fetch tool. `mybank.com` also covers everything under it, such as `www.mybank.com` and `login.mybank.com`. An address that only mentions the site, such as a web search for `mybank.com`, is blocked too.
+
+The guard sees what Claude asks for, not what the browser ends up showing. It can't catch:
+
+- a click or a redirect that leads to the site
+- a tab that already shows the site
+- a terminal command that opens or downloads it
+
+For sites that really matter, also keep them out of Claude's reach in Chrome itself, for example by installing the Claude extension only in a Chrome profile that isn't signed in to them.
 
 ## Unanswered questions
 
@@ -98,8 +111,8 @@ Type `/guard-log-review`, optionally with `deny` (default), `ask`, `auto` (quest
 
 The plugin's `hooks/hooks.json` registers four hooks. Each runs `python -I -S` (isolated mode: no user site packages, no `PYTHONPATH`) on a script in `scripts/`, found through `${CLAUDE_PLUGIN_ROOT}`.
 
-- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep and Glob. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). It stops looking through a very long command after 3 seconds, and through a commit after 5, and asks you instead. Errors it catches itself, including malformed input, become "ask". Other tools (MCP servers, web access) are not checked.
-- **`auto_approve.py`**, on `PermissionRequest` for the same tools. For a question that may be approved automatically, `guard.py` leaves a small pending note in `~/.claude/guard-and-audit/pending` (a fingerprint of the call, its id, the reason; never the command). Without a note this script does nothing. With one, it waits next to the open prompt, checks that the call hasn't been answered and the config still allows it, writes the `AUTO` line, and approves. Any error means no approval. Whether you answered is read from Claude Code's conversation file, whose format isn't documented and could change.
+- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep, Glob and WebFetch, and for the Claude in Chrome tools `navigate`, `javascript_tool` and `browser_batch`. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). It stops looking through a very long command after 3 seconds, and through a commit after 5, and asks you instead. Errors it catches itself, including malformed input, become "ask". Other tools (other MCP servers, web search, the remaining browser tools) are not checked.
+- **`auto_approve.py`**, on `PermissionRequest` for the shell, file and search tools. For a question that may be approved automatically, `guard.py` leaves a small pending note in `~/.claude/guard-and-audit/pending` (a fingerprint of the call, its id, the reason; never the command). Without a note this script does nothing. With one, it waits next to the open prompt, checks that the call hasn't been answered and the config still allows it, writes the `AUTO` line, and approves. Any error means no approval. Whether you answered is read from Claude Code's conversation file, whose format isn't documented and could change.
 - **`audit.py`**, on `PostToolUse` and `PostToolUseFailure` for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. It runs in the background, never delays Claude, blocks nothing, and silently skips a line it can't write.
 - **`hooklib.py`** is a library the scripts use: secret redaction, the pending notes, and the log writer. Hooks and subagents of one session can write at the same moment, so writers take turns through a lock file (`~/.claude/audit/.lock`). A writer waits at most 2 seconds, then skips its line, so a stuck lock never holds up the guard. The guard prints its answer before it writes the log line.
 
@@ -113,6 +126,7 @@ The plugin's `hooks/hooks.json` registers four hooks. Each runs `python -I -S` (
 | D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks when the target can't be worked out. Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
 | E. Dangerous commands | Blocks skipping git's safety checks, running a download straight in a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
 | F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
+| G. Blocked websites | Blocks `navigate` and WebFetch when a site in `blocked_sites` appears anywhere in the address (`%`-codes and similar spellings are undone first), and `javascript_tool` when the code names it, also inside `browser_batch`. `*` works as a wildcard: `*.example.com` covers only the names under example.com |
 
 Where several checks fire, deny wins over ask. Each check is explained in the comments of `scripts/guard.py`.
 

@@ -164,6 +164,28 @@ for want, path in (("deny", PRIVATE_CYRILLIC), (None, "C:/GuardTest/caf\u00e9.tx
     else:
         failures.append(f"hook with UTF-8 input: expected {want}, got {got}: {ascii(path)}")
 
+# ---- Blocked websites (test_config.json lists four) -------------------------------------------------------------------
+NAV, JS, BATCH = (guard.CHROME + t for t in ("navigate", "javascript_tool", "browser_batch"))
+for url in ("bank.example", "https://bank.example/login", "https://www.bank.example", "HTTPS://Login.Bank.Example:443/x",
+            "https://bank.example./", "https://user@bank.example/", "https:\\\\bank.example", "https://b%61nk.example/",
+            "https://ba\tnk.example", "https://\uff42ank.example", "https://bank\u3002example",
+            "https://search.example/url?q=https%253A%252F%252Fbank.example%252F", "view-source:https://bank.example",
+            "https://pay.example", "https://login.pay.example",                    # listed as www.pay.example
+            "https://a.corp.example", "https://b\u00fccher.example", "https://xn--bcher-kva.example"):
+    check("deny", NAV, url=url)
+    check("deny", "WebFetch", url=url, prompt="x")
+for url in ("https://example.com", "https://my-bank.example", "https://notbank.example", "https://bank.example.org",
+            "https://corp.example", "back", "forward"):
+    check(None, NAV, url=url, tabId=1)
+check("deny", JS, action="javascript_exec", text="location.href = 'https://bank.example'", tabId=1)
+check("deny", JS, action="javascript_exec", text="go()\n//bank.example\nmore()", tabId=1)
+check(None, JS, action="javascript_exec", text="document.title", tabId=1)
+OPEN_BANK, OPEN_OTHER = ({"name": "navigate", "input": {"url": u, "tabId": 1}} for u in ("bank.example", "example.com"))
+check("deny", BATCH, actions=[OPEN_OTHER, OPEN_BANK])
+check("deny", BATCH, actions=[{"name": NAV, "input": {"url": "bank.example"}}])
+check("deny", BATCH, actions=json.dumps([OPEN_BANK]))                                      # a list sent as text
+check(None, BATCH, actions=[OPEN_OTHER, {"name": "computer", "input": {"action": "type", "text": "bank.example"}}])
+
 # ---- Dangerous commands ----------------------------------------------------------------------------------------------
 sh("deny", "git commit -n -m update")
 sh("deny", "git commit --no-verify -m x")
@@ -300,6 +322,9 @@ try:
                                 ('{"self_protected_paths": "not a list"}', True),
                                 ('{"self_protected_file_names": [""]}', True),
                                 ('{"extra_secret_file_names": []}', True),                   # old name: renamed
+                                ('{"blocked_sites": ["example"]}', True),                    # not a site name
+                                ('{"blocked_sites": "example.com"}', True),
+                                ('{"blocked_sites": ["https://www.example.com/x"]}', False),
                                 ('{"secret_file_name": []}', True),                          # typo: unknown option
                                 ('{"_note": "x"}', False), ("{}", False)):
         guard.CONFIG_FILE = os.path.join(cfgdir, "guard.config.json")

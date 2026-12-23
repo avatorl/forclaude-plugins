@@ -33,6 +33,9 @@
   "_key_file_names": "DENY only if the file really contains a private key (check B reads the start of the file and looks for 'PRIVATE KEY'); ASK if it can't be checked. Public certificates with these names are allowed.",
   "key_file_names": ["*.pem", "*.key", "*.crt", "*.cer", "*.der"],
 
+  "_blocked_sites": "DENY (check G). Websites Claude must not open in Claude in Chrome or fetch with WebFetch. example.com also covers everything under it (www.example.com, login.example.com). Addresses that only mention the site (a web search for it) are blocked too. Clicks, redirects and tabs that already show the site can't be recognized.",
+  "blocked_sites": [],
+
   "_self_protected_paths": "ASK before CHANGING (check C; reading is free). Files or folders that control Claude or git's safety checks (~/.claude/plugins holds the installed copy of every plugin, this one included). Plain path = that file/folder (junctions resolved); */name = anywhere. The plugin's folder and ~/.claude/guard-and-audit are always protected, even if missing here. Add your global git hooks folder (git config --global core.hooksPath).",
   "self_protected_paths": [
     "~/.claude/hooks",
