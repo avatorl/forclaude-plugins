@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.6.3
+# Version: 1.6.4
 #
 # Claude Code runs this script on every status line refresh and pipes a JSON payload
 # (model, context window, cost, rate limits, workspace...) to its stdin. The script
@@ -31,7 +31,7 @@
 #     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.6.3'
+$script:StatuslineVersion = '1.6.4'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -161,6 +161,7 @@ $script:Green = "$($script:Esc)[32m"
 $script:Yellow = "$($script:Esc)[33m"
 $script:Red = "$($script:Esc)[31m"
 $script:BrightRed = "$($script:Esc)[91m"
+$script:LimitReached = "$($script:Esc)[38;5;16;48;5;196m" # "limit reached": black on red, fixed colors so no terminal theme can fade them
 $script:BrightYellow = "$($script:Esc)[93m"
 $script:Cyan = "$($script:Esc)[36m"
 $script:PastSlot = $script:Grey                 # elapsed pace-calendar slots (same light grey as labels)
@@ -1053,10 +1054,10 @@ function Get-PaceMeter($UsedPercentage, [double]$SecondsLeft, [double]$WindowSec
     $future = $script:Unused
     $rst = $script:Reset
 
-    # Allowance used up: red marker, no gap.
+    # Allowance used up: red marker, and black-on-red "limit reached" instead of a gap.
     if ($used -ge 100) {
         $cal = "$past$($char * $nowIndex)$rst$($script:Red)$($script:NowMarker)$rst$future$($char * $futureCount)$rst"
-        return "$cal $($script:Red)limit reached$rst"
+        return "$cal $($script:LimitReached)limit reached$rst"
     }
 
     $diff = $used - $elapsedPct                       # > 0 ahead (too fast), < 0 behind

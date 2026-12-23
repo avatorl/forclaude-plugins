@@ -1,6 +1,6 @@
 # Claude Code Status Line
 
-**Version 1.6.2.** A status line for Claude Code on Windows. It shows the model, how full the context is, how much the session has used, your Git state and your usage limits, all at the bottom of the screen.
+**Version 1.6.4.** A status line for Claude Code on Windows. It shows the model, how full the context is, how much the session has used, your Git state and your usage limits, all at the bottom of the screen.
 
 ![The status line in Windows Terminal: model, context bar, session tokens, time and cost; workspace and session; Git state; 5h and 7d pace calendars](assets/statusline.png)
 
@@ -8,7 +8,7 @@
 Opus 5.5 high ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 62% of 400K (1M) | session i 346 o 119.8K cache w 443.3K cache r 20.1M | API 4m S 7h 20m | $2.03
 D:\work\my-project | Refactor status output | +12 -3
 owner/repo | ● synced | main
-5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 41m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h | s.l. v1.6.2
+5h ▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ 41m ahead ↻ 4h 1m | 7d ▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉◆▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉▉ ~1d 17h ahead ↻ 3d 0h | s.l. v1.6.4
 ```
 
 ## What you see
@@ -146,7 +146,7 @@ $Line5Layout = @()
 | `git_sync` | `● synced`, `○ synced dirty`, `○ ahead 2`, `○ behind 1`, `○ diverged 1/3`, `○ no upstream` |
 | `git_detail` | Branch, and staged, unstaged, untracked and conflicted file counts |
 | `rate_limits` | 5-hour and 7-day pace calendars and a spend limit bar, with reset countdowns; see [Rate limits](#rate-limits) |
-| `statusline_version` | This status line's version, dim (`s.l. v1.6.2`) |
+| `statusline_version` | This status line's version, dim (`s.l. v1.6.4`) |
 | `version` | Not in the default layout. Claude Code's version, dim (`v2.1.351`) |
 
 ### Context bar
@@ -168,7 +168,7 @@ $Line5Layout = @()
 ### Rate limits
 
 - **No percentage** for 5h and 7d: the pace calendar shows usage against time instead. The percentage appears only while there is no reset time to draw a calendar from.
-- **Pace calendar**, modeled on the Copilot status line: 5h is 20 slots of 15 minutes, 7d is 42 slots of 4 hours. Light grey slots are past, `◆` is now, dark grey slots are future. Green slots before `◆` mean usage trails an even pace; red slots after it mean it runs ahead. The gap is shown as time (`21m behind`, `1h 5m ahead`, `on pace`, `limit reached`). For 7d it is rounded to whole hours (`~2h ahead`), since one percentage point there is about 1h 41m. A 5h gap under 15 minutes either way counts as `on pace`; in the last 30 minutes before the reset, any gap of 1 minute or more shows. A 7d gap of up to 5 points either way counts as `on pace`; from 95% used the tolerance drops to 1 point.
+- **Pace calendar**, modeled on the Copilot status line: 5h is 20 slots of 15 minutes, 7d is 42 slots of 4 hours. Light grey slots are past, `◆` is now, dark grey slots are future. Green slots before `◆` mean usage trails an even pace; red slots after it mean it runs ahead. The gap is shown as time (`21m behind`, `1h 5m ahead`, `on pace`); a used-up allowance shows `limit reached` in black on red. For 7d it is rounded to whole hours (`~2h ahead`), since one percentage point there is about 1h 41m. A 5h gap under 15 minutes either way counts as `on pace`; in the last 30 minutes before the reset, any gap of 1 minute or more shows. A 7d gap of up to 5 points either way counts as `on pace`; from 95% used the tolerance drops to 1 point.
 - **Reset**: a countdown (`↻ 4h 1m`, `↻ 3d 0h`). With `ShowResetTime` the local time follows it.
 - **Spend limit**, when present: a 10-cell usage bar with percentage and reset countdown.
 - A malformed reset time hides only that window's countdown and calendar, not the whole row.
@@ -207,6 +207,8 @@ See the [official status line documentation](https://code.claude.com/docs/en/sta
 
 ```powershell
 pwsh -NoProfile -File .\tests\statusline-smoke.ps1
+# preview the "limit reached" look without installing anything:
+pwsh -NoProfile -File .\tests\limit-reached-demo.ps1
 ```
 
 The test runs the script in a sandboxed profile (no real login file, settings or saved state). It checks the rendered rows, incremental token counting with a subagent transcript, the auto-compact window, width fitting, settings overrides (including `ShowResetTime`), a malformed reset time, and invalid input.

@@ -133,6 +133,14 @@ try {
     $finalPlain = Invoke-StatusLine ($finalPayload | ConvertTo-Json -Depth 8 -Compress)
     if ($finalPlain -notmatch "5h \S+ [4-6]m ahead ") { throw "5h gap of 5 minutes near the reset should show as ahead: $finalPlain" }
 
+    # A used-up allowance shows "limit reached" in black on red, for both the 5h and 7d windows.
+    $limitPayload = $payload | ConvertFrom-Json -AsHashtable
+    $limitPayload.rate_limits.five_hour.used_percentage = 100
+    $limitPayload.rate_limits.seven_day.used_percentage = 100
+    $limitRaw = Invoke-StatusLine ($limitPayload | ConvertTo-Json -Depth 8 -Compress) -Raw
+    $limitCount = [regex]::Matches($limitRaw, [regex]::Escape("$esc[38;5;16;48;5;196mlimit reached$esc[0m")).Count
+    if ($limitCount -ne 2) { throw "Both windows should show 'limit reached' in black on red: $limitRaw" }
+
     # Completing message C's line must add it on the next (incremental) refresh.
     [System.IO.File]::AppendAllText($transcriptPath, "`n")
     $plain = Invoke-StatusLine $payload
