@@ -58,7 +58,8 @@ brighter caption.
 | Mouse wheel, or ↑ ↓ | move the selection |
 | PgDn / PgUp (or Space / B) | move the selection three images down / up |
 | Home / End | select the first / last image |
-| Enter | open the selected image full size |
+| Enter | open the selected image full size, and keep typing in the terminal |
+| Ctrl+Enter | open the selected image full size, and switch to it |
 | 1–9 | open image 1 to 9 full size |
 | Del | remove the selected image from the pane (your original file is never deleted) |
 | Ctrl+Click a name | open that image full size |
@@ -194,15 +195,17 @@ Exit code 0 on success, 1 on error (one line on stderr), 2 on bad arguments.
   names and links. Links are percent-encoded `file://` URIs.
 - The viewer only draws Sixel files from its own state folder, so nothing else can be
   written to the terminal through it.
-- Enter, 1–9 and `--view` only hand existing files with an image extension to Windows'
+- Enter, Ctrl+Enter, 1–9 and `--view` only hand existing files with an image extension to Windows'
   default handler, so they can never start a program or open a document.
 - The viewer is a static script that takes its folders as parameters; no code is generated
   at run time. It runs with `-ExecutionPolicy Bypass` for that one process only.
 - The hook prints nothing, always exits 0, and logs file names (never prompt text) to
   `%TEMP%\claude-show-image\hook.log`, rotated at 256 KB.
-- After an image opens, the viewer briefly simulates an Alt key press to return focus to
+- After an image opens with Enter or 1–9, the viewer briefly simulates an Alt key press to return focus to
   Windows Terminal (Windows only allows a focus change after input). Create
   `%TEMP%\claude-show-image\focusback.off` to turn this off.
+  Ctrl+Enter leaves the image viewer active; it simulates the key press only if the image
+  viewer did not come to the front by itself.
 
 ### Develop locally
 

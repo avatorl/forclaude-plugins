@@ -109,6 +109,6 @@ gives the pasted file's path, show it with `--source user`, since the user paste
 ## Pane keys (only to answer questions)
 
 Up/Down or mouse wheel: move the selection. PgDn / PgUp or Space / B: move it three. Home / End: first / last.
-Enter: open the selected image. 1-9: open that image (the top nine) in the default image viewer. Ctrl+Click a name: open the file.
+Enter: open the selected image, focus stays in the terminal. Ctrl+Enter: open it and switch to the image viewer. 1-9: open that image (the top nine) in the default image viewer. Ctrl+Click a name: open the file.
 Del: remove the selected image from the pane (the original file stays).
 Ctrl+C in the pane, or asking Claude: close the pane.

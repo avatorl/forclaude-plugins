@@ -9,7 +9,8 @@
          PgDn / PgUp, Space / B  move the selection three images down / up
          Home / End              first / last image
          Del                     remove the selected image from the pane (the original file stays)
-         Enter                   open the selected image in the default image viewer
+         Enter                   open the selected image in the default image viewer; focus stays here
+         Ctrl+Enter              the same, but switch to the image viewer
          1-9                     open image 1-9 (the top nine) in the default image viewer
          Ctrl+C                  close the pane
 
@@ -178,6 +179,8 @@ try {
 using System;
 using System.Runtime.InteropServices;
 public static class ShowImageWin32 {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
@@ -186,33 +189,63 @@ public static class ShowImageWin32 {
 '@ -ErrorAction Stop
 } catch { $wtPid = 0 }
 
-function Restore-TerminalFocus {
-  # Makes the terminal the active window again after an image opened in another program.
-  if (-not $wtPid -or (Test-Path -LiteralPath (Join-Path $ConfigDir 'focusback.off'))) { return }
+function Set-ActiveWindow([IntPtr]$h) {
+  # Brings a window to the front and makes it the one that receives the keyboard.
   try {
-    $h = (Get-Process -Id $wtPid -ErrorAction Stop).MainWindowHandle
     if ($h -eq [IntPtr]::Zero) { return }
     if ([ShowImageWin32]::IsIconic($h)) { [void][ShowImageWin32]::ShowWindow($h, 9) }   # SW_RESTORE
     # Windows only lets the process that produced the last input take the foreground,
-    # so tap Alt first (the standard workaround), then activate the terminal window.
+    # so tap Alt first (the standard workaround), then activate the window.
     [ShowImageWin32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
     [ShowImageWin32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
     [void][ShowImageWin32]::SetForegroundWindow($h)
   } catch {}
 }
 
-function Open-Item([int]$index) {
-  # Enter or 1-9: opens an image full size in the default image viewer.
+function Restore-TerminalFocus {
+  # Makes the terminal the active window again after an image opened in another program.
+  if (-not $wtPid -or (Test-Path -LiteralPath (Join-Path $ConfigDir 'focusback.off'))) { return }
+  try { Set-ActiveWindow (Get-Process -Id $wtPid -ErrorAction Stop).MainWindowHandle } catch {}
+}
+
+function Switch-ToImageViewer([string]$src, [IntPtr]$before) {
+  # Ctrl+Enter: makes sure the image viewer is the active window. Usually it already is, because
+  # a newly opened program comes to the front by itself. One that was already running may stay
+  # behind; then look for a window with the image's file name in its title, for up to 3 seconds.
+  $name = [IO.Path]::GetFileNameWithoutExtension($src)
+  for ($n = 0; $n -lt 15; $n++) {
+    try {
+      # Another window came to the front: that is the image viewer, so there is nothing to do.
+      if ([ShowImageWin32]::GetForegroundWindow() -ne $before) { return }
+      $found = Get-Process | Where-Object {
+        $_.Id -ne $wtPid -and $_.MainWindowHandle -ne $before -and
+        $_.MainWindowTitle.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0
+      } | Select-Object -First 1
+      if ($found) { Set-ActiveWindow $found.MainWindowHandle; return }
+    } catch { return }
+    Start-Sleep -Milliseconds 200
+    Write-Heartbeat
+  }
+}
+
+function Open-Item([int]$index, [bool]$switchToViewer = $false) {
+  # Enter or 1-9: opens an image full size in the default image viewer and returns to the terminal.
+  # Ctrl+Enter ($switchToViewer): opens it and leaves the image viewer as the active window.
   # A negative index would wrap around to the end of the list in PowerShell: refuse it.
   if ($index -lt 0 -or $index -ge $script:items.Count) { return }
   $src = [string]$script:items[$index].src
   if (-not $src -or -not (Test-Path -LiteralPath $src -PathType Leaf)) { return }
   # Only ever hand image files to the shell's default handler.
   if ($imageExts -notcontains [IO.Path]::GetExtension($src).ToLowerInvariant()) { return }
+  $before = [IntPtr]::Zero
+  if ($switchToViewer) {
+    # Remember the active window, and let any program (-1) come to the front.
+    try { $before = [ShowImageWin32]::GetForegroundWindow(); [void][ShowImageWin32]::AllowSetForegroundWindow(-1) } catch {}
+  }
   try { Start-Process -FilePath $src -ErrorAction Stop } catch { return }
   Start-Sleep -Milliseconds 900          # let the image viewer appear before taking focus back
   Write-Heartbeat
-  Restore-TerminalFocus
+  if ($switchToViewer) { Switch-ToImageViewer $src $before } else { Restore-TerminalFocus }
 }
 
 # --- the stack ----------------------------------------------------------------------
@@ -405,7 +438,7 @@ try {
         'Spacebar'  { $sel += 3 }
         'Home'      { $sel = 0 }
         'End'       { $sel = $items.Count - 1 }
-        'Enter'     { Open-Item $sel }
+        'Enter'     { Open-Item $sel (($k.Modifiers -band [ConsoleModifiers]::Control) -ne 0) }
         'Delete'    { Remove-Selected; $reload = $true }
         default {
           $c = [string]$k.KeyChar
