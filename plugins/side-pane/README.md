@@ -90,7 +90,7 @@ The top of the tab has three lines, **Committed**, **Pushed** and **Released** (
 
 - To get these right, the tab runs `git fetch --tags` when it first opens and on `r`, never on a timer. It opens no sign-in window, runs no hooks, and skips a repository whose own settings name a program to run. If the remote cannot be reached, it says "unknown" instead of guessing.
 - `p` pushes (never forced), when there is something to push.
-- `z` sends Claude a request, as yours, to release a new version following the project's own instructions. It needs everything committed.
+- `z` sends Claude a request, as yours, to release a new version following the project's own instructions. It needs everything committed, and is offered only when the project already has a release tag with newer commits: make a project's first release yourself, or ask Claude in the chat.
 - Push and release need a second press within 15 seconds.
 - The tab is read again when you switch to it and after Claude runs a `git` or `gh` command.
 

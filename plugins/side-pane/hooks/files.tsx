@@ -295,7 +295,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const hasCommits = !!info && info.commits.length > 0
   const unsure = !!info && info.hasRemote && !!props.gitRemote?.failed
   const canPush = hasCommits && !!info!.branch && info!.hasRemote && (info!.ahead > 0 || !info!.upstream)
-  const canRelease = hasCommits && dirty === 0 && !unsure && info!.behind === 0 && (!info!.tag || info!.sinceTag > 0)
+  // Only a project that was released before. A first release is decided outside this pane,
+  // so that a key press never releases something that was not meant to have releases.
+  const canRelease = hasCommits && dirty === 0 && !unsure && info!.behind === 0 && !!info!.tag && info!.sinceTag > 0
   const status: { text: string; color: string; bold?: boolean }[] = []
   if (info) {
     status.push(
@@ -321,7 +323,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       unsure
         ? { text: '? Released: unknown', color: 'yellow' }
         : !info.tag
-          ? { text: '– Released: never (no tag)', color: DARK }
+          ? { text: '– Released: no releases here', color: DARK }
           : info.sinceTag > 0
             ? { text: `● Released: ${plural(info.sinceTag, 'commit')} since ${info.tag}`, color: 'yellow' }
             : { text: `✔ Released: ${info.tag}${dirty > 0 ? ' (before these changes)' : ''}`, color: 'green' },

@@ -3,7 +3,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 // Answers git the way a clean repository with one unpushed commit would, and records every command.
-const repo = (on: any, offline = false) => {
+const repo = (on: any, offline = false, tag = '') => {
   const ran: string[] = []
   mock.clock(on)
   mock.env(on, {})
@@ -15,6 +15,8 @@ const repo = (on: any, offline = false) => {
       : line.includes('--symbolic-full-name') ? 'origin/main'
       : line.includes('--left-right') ? '0\t1'
       : line.endsWith(' remote') ? 'origin'
+      : line.includes(' describe ') ? tag
+      : line.includes('..HEAD') && line.includes('--count') ? '1'
       : line.includes(' log ') ? 'abc1234\t5 minutes ago\tFix it'
       : ''
     // "No risky setting" is answered with 1, like git does when nothing matches.
@@ -52,4 +54,22 @@ test('says the release is unknown when the remote cannot be reached', async ($, 
   await ui.key({ key: 'r' })
   await shows(ui, /Released: unknown/)
   await shows(ui, /Could not reach the remote/)
+})
+
+test('offers no release for a project that was never released', async ($, on) => {
+  repo(on)
+  const ui: any = await $.ui.mount(GIT_TAB)
+  await ui.key({ key: 'r' })
+  await shows(ui, /Released: no releases here/)
+  await ui.key({ key: 'z' })
+  expect(await ui.findAll({ text: /Press z again/, in: 'git' })).toEqual([])
+})
+
+test('offers a release when there are commits since the last one', async ($, on) => {
+  repo(on, false, 'v1.0.0')
+  const ui: any = await $.ui.mount(GIT_TAB)
+  await ui.key({ key: 'r' })
+  await shows(ui, /1 commit since v1.0.0/)
+  await ui.key({ key: 'z' })
+  await shows(ui, /Press z again/)
 })

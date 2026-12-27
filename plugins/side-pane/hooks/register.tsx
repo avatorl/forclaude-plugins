@@ -942,7 +942,8 @@ export const register: Register = on => {
     if (fromList && (data?.push === true || data?.release === true)) {
       const key = data.push === true ? ('push' as const) : ('release' as const)
       // A release with uncommitted changes would leave them out, so it needs a clean folder.
-      if (!gitInfo || gitPushing || (key === 'release' && (gitRows ?? []).length > 0)) return {}
+      // No release tag means no release from here: the first one is made outside this pane.
+      if (!gitInfo || gitPushing || (key === 'release' && ((gitRows ?? []).length > 0 || !gitInfo.tag))) return {}
       if (gitArmed?.key !== key || Date.now() - gitArmed.at > CONFIRM_MS) {
         const armed = { key, at: Date.now() }
         gitArmed = armed
