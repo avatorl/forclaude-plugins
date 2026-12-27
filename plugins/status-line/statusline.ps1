@@ -1,5 +1,5 @@
 # Claude Code Status Line for Windows / PowerShell 7+
-# Version: 1.6.5
+# Version: 1.6.6
 #
 # Claude Code runs this script on every status line refresh and pipes a JSON payload
 # (model, context window, cost, rate limits, workspace...) to its stdin. The script
@@ -31,7 +31,7 @@
 #     without login prompts.
 
 # This script's own version (keep in step with the header and plugin.json); shown by 'statusline_version'.
-$script:StatuslineVersion = '1.6.5'
+$script:StatuslineVersion = '1.6.6'
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -1109,7 +1109,16 @@ function Get-RateLimitSegment($Payload) {
         $limit = Get-Field $Payload $window.Path
         $percentage = Get-Field $limit 'used_percentage'
         $formatted = Format-Percent $percentage
-        if ($null -eq $formatted) { continue }
+        if ($null -eq $formatted) {
+            # Around a 5h reset Claude Code can send the weekly limit without the 5h one.
+            # Keep the 5h place with an empty calendar, so the block does not vanish.
+            # Accounts with no weekly limit (no subscription) show nothing, as before.
+            if ($window.Label -eq '5h' -and $null -ne (Get-Field $Payload 'rate_limits.seven_day.used_percentage')) {
+                $empty = [string]::new([char]0x2589, $window.PaceSlots)
+                $parts.Add("$($script:Grey)5h$($script:Reset) $($script:Unused)$empty$($script:Reset) $($script:Dim)no data yet$($script:Reset)")
+            }
+            continue
+        }
         $color = Get-PercentColor $percentage
         $usage = "$color$formatted$($script:Reset)"
         $text = "$($script:Grey)$($window.Label)$($script:Reset)"
