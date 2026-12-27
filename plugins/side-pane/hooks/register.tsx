@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { AgentRun, ChangedFile } from '../types'
+import type { AgentRun, ChangedFile, GitInfo } from '../types'
 
 // Tab ids (also the pane ids), in the order the tabs appear, and the background.
 const AUDIT = 'audit'
@@ -394,6 +394,17 @@ let gitRows: GitRow[] | null = null
 let gitNote = ''
 // True when the session's folder is not in a repository (then `i` may run git init).
 let gitNotRepo = false
+// Branch, push and release state shown on the Git tab. null = not read, or not a repository.
+let gitInfo: GitInfo | null = null
+// `p` (push) and `n` (new release) publish something, so each needs a second press
+// within CONFIRM_MS. This holds which key is waiting for it, and since when.
+let gitArmed: { key: 'push' | 'release'; at: number } | null = null
+const CONFIRM_MS = 15_000
+// When the remote was last asked for news: the time it answered, or that it did not.
+let gitRemote: { at: number | null; failed: boolean; busy: boolean } = { at: null, failed: false, busy: false }
+// What happened last (a push that failed, a release that was asked for), and whether a push is running.
+let gitMessage = ''
+let gitPushing = false
 // True while the first read for the Git tab is running, so it is started only once.
 let gitLoading = false
 // The Git view's `s` key: a short summary of the uncommitted changes, written by
@@ -453,6 +464,91 @@ const summarise = async ($: any): Promise<void> => {
   $.ui.invalidate('ui.render')
 }
 
+// Reads the branch, what is still to be pushed, the last release tag and the newest
+// commits. Only reads what is on this PC: "behind" is as of the last fetch.
+const loadGitInfo = async ($: any): Promise<GitInfo> => {
+  // A command that fails (no upstream, no tag, no commit yet) just means "nothing".
+  const ask = async (...args: string[]): Promise<string> => {
+    const done = await $.process.run([...GIT_READ, ...args]).catch(() => undefined)
+    return done?.exitCode === 0 ? String(done.stdout).trim() : ''
+  }
+  const branch = await ask('symbolic-ref', '--short', '-q', 'HEAD')
+  const upstream = await ask('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+  const hasRemote = (await ask('remote')) !== ''
+  const [behind = 0, ahead = 0] = upstream ? (await ask('rev-list', '--left-right', '--count', '@{u}...HEAD')).split(/\s+/).map(Number) : []
+  const unpushed = new Set(upstream ? (await ask('rev-list', '--abbrev-commit', '@{u}..HEAD')).split('\n') : [])
+  const tag = await ask('describe', '--tags', '--abbrev=0')
+  const sinceTag = tag ? Number(await ask('rev-list', '--count', `${tag}..HEAD`)) : 0
+  // --no-show-signature: checking signatures would start another program.
+  const log = await ask('log', '-n', '20', '--no-show-signature', '--format=%h%x09%cr%x09%s')
+  const commits = log
+    .split('\n')
+    .filter(Boolean)
+    .map(line => {
+      const [hash = '', when = '', ...subject] = line.split('\t')
+      return { hash, when, subject: clean(subject.join(' ')), unpushed: unpushed.has(hash) }
+    })
+  return { branch: clean(branch), upstream: clean(upstream), hasRemote, ahead, behind, tag: clean(tag), sinceTag, commits }
+}
+
+// Settings that would make `git fetch` start a program chosen by the folder itself.
+const RISKY_SETTINGS = '^(core\\.(sshcommand|askpass|gitproxy)|credential\\..*helper|remote\\..*\\.(uploadpack|vcs))$'
+
+// Asks the remote for new commits and tags, so that "pushed" and "released" are true
+// and not just what this PC saw last. Releases made on GitHub create their tag only there.
+// WARNING: this contacts the remote and writes remote branches and tags into the
+// repository. It never changes files or local branches. Hooks are switched off, a
+// sign-in window is never opened, and a repository whose own settings name a program
+// to run is not fetched at all.
+const fetchGit = async ($: any): Promise<void> => {
+  if (gitRemote.busy || gitNotRepo || !gitInfo?.hasRemote) return
+  gitRemote = { ...gitRemote, busy: true }
+  $.ui.invalidate('ui.render')
+  const risky = await $.process.run([...GIT_READ, 'config', '--local', '--get-regexp', RISKY_SETTINGS]).catch(() => undefined)
+  // git config answers 1 when nothing matches, which is the only safe answer.
+  const done = risky?.exitCode === 1
+    ? await $.process
+        .run([...GIT_READ, '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never', 'fetch', '--tags', '--quiet', '--no-recurse-submodules'], {
+          env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+          timeoutMs: 30_000,
+        })
+        .catch(() => undefined)
+    : undefined
+  const failed = done?.exitCode !== 0
+  gitRemote = { at: failed ? gitRemote.at : Date.now(), failed, busy: false }
+  await loadGit($)
+  $.ui.invalidate('ui.render')
+}
+
+// Sends the commits to the remote.
+// WARNING: this publishes the commits. It runs only after `p` was pressed twice, never
+// forces, and never waits for a typed password (git fails instead).
+const pushGit = async ($: any): Promise<void> => {
+  const info = gitInfo
+  if (!info || gitPushing) return
+  gitPushing = true
+  gitMessage = ''
+  $.ui.invalidate('ui.render')
+  // A branch without an upstream is published to "origin" and tracks it from then on.
+  const argv = info.upstream ? ['git', 'push'] : ['git', 'push', '-u', 'origin', info.branch]
+  const done = await $.process.run(argv, { env: { GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 120_000 }).catch(() => undefined)
+  gitPushing = false
+  if (done?.exitCode === 0) {
+    $.ui.toast('Pushed.')
+  } else {
+    const detail = clean(String(done?.stderr ?? '').split('\n').find(l => /rejected|error|fatal/i.test(l)) ?? '')
+    gitMessage = 'The push did not work. Check the connection and your sign-in, or pull first if the remote has newer commits.' + (detail ? ` Git said: ${detail}` : '')
+  }
+  await loadGit($)
+  $.ui.invalidate('ui.render')
+}
+
+// What Claude is asked to do when the person presses `n` twice.
+const RELEASE_PROMPT =
+  'Release a new version of the project in this folder. Follow the project\'s own release instructions: ' +
+  'pick the next version number, run the tests, commit, push, build the release files and publish the release. ' +
+  'Tell me the version and the link when done. If something is unclear or a check fails, stop and ask me.'
+
 // Reads the Git tab's list again: the changed files and, for tracked ones, their line counts.
 const loadGit = async ($: any): Promise<void> => {
   try {
@@ -461,6 +557,7 @@ const loadGit = async ($: any): Promise<void> => {
       gitRows = []
       gitNote = 'This folder is not a git repository'
       gitNotRepo = true
+      gitInfo = null
       return
     }
     gitNotRepo = false
@@ -495,10 +592,12 @@ const loadGit = async ($: any): Promise<void> => {
     }
     gitRows = out
     gitNote = ''
+    gitInfo = await loadGitInfo($)
   } catch {
     gitRows = []
     gitNotRepo = false
     gitNote = 'git could not be run (is it installed?)'
+    gitInfo = null
   }
 }
 
@@ -530,11 +629,19 @@ export const register: Register = on => {
     // AUTO entries already there when the session starts or resumes don't open the pane.
     let lastAuto = await newestAuto($).catch(() => '')
     let tick = 0
+    let gitWasShown = false
     $.clock.every(5000, async () => {
       tick++
       const open: readonly any[] = await $.ui.panes().catch(() => [])
       const shown = (id: string) => open.some(p => p.id === id && p.isShown)
       let redraw = false
+
+      // Coming back to the Git tab: commits may have been made elsewhere meanwhile.
+      if (shown(GIT) && !gitWasShown && gitRows !== null) {
+        await loadGit($)
+        redraw = true
+      }
+      gitWasShown = shown(GIT)
 
       if (tick % 2 === 0) {
         try {
@@ -679,6 +786,18 @@ export const register: Register = on => {
     return ran
   })
 
+  // Commits and pushes made from the shell change what the Git tab should show, so it
+  // is read again after such a command. Only once the tab has been read at all.
+  for (const tool of ['Bash', 'PowerShell'] as const) {
+    on('tool.call', { tool }, async ($, e, next) => {
+      const ran = await next(e)
+      if (gitRows !== null && /\b(git|gh)\b/.test(String((e as { command?: unknown }).command ?? ''))) {
+        void loadGit($).then(() => $.ui.invalidate('ui.render'))
+      }
+      return ran
+    })
+  }
+
   // Draw the Agents tab (a plain list; the timer redraws it while one runs).
   on('ui.render', { component: 'Pane', requestId: AGENTS }, async ($, e) => {
     const stored = await read($, agents)
@@ -812,10 +931,42 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // The Files and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown } | null
+    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; commit?: unknown; summary?: unknown; push?: unknown; release?: unknown } | null
     // `s` in the Git tab: have the changes summarised (see summarise above).
     if (fromList && data?.summary === true) {
       if (!summaryBusy) void summarise($)
+      return {}
+    }
+    // `p` and `n` in the Git tab, offered when everything is committed: push, or ask
+    // Claude for a new release. The first press only asks for the second one.
+    if (fromList && (data?.push === true || data?.release === true)) {
+      const key = data.push === true ? ('push' as const) : ('release' as const)
+      // A release with uncommitted changes would leave them out, so it needs a clean folder.
+      if (!gitInfo || gitPushing || (key === 'release' && (gitRows ?? []).length > 0)) return {}
+      if (gitArmed?.key !== key || Date.now() - gitArmed.at > CONFIRM_MS) {
+        const armed = { key, at: Date.now() }
+        gitArmed = armed
+        gitMessage = ''
+        // Takes the question away again if it is not answered in time.
+        const timer = $.clock.every(CONFIRM_MS, async () => {
+          timer.cancel()
+          if (gitArmed === armed) {
+            gitArmed = null
+            $.ui.invalidate('ui.render')
+          }
+        })
+        $.ui.invalidate('ui.render')
+        return {}
+      }
+      gitArmed = null
+      if (key === 'push') {
+        void pushGit($)
+      } else {
+        // Sent as the person's own request, because their two key presses made it.
+        void $.prompt.submit({ text: RELEASE_PROMPT, asUser: true }).catch(() => undefined)
+        gitMessage = 'Asked Claude to release a new version. It starts when the current work is done.'
+        $.ui.invalidate('ui.render')
+      }
       return {}
     }
     // `c` in the Git tab: a helper agent on haiku commits the changes. The
@@ -888,7 +1039,10 @@ export const register: Register = on => {
     }
     // `r` in the Git tab: read git again.
     if (fromList && data?.git === true) {
+      gitArmed = null
+      gitMessage = ''
       await loadGit($)
+      void fetchGit($)
       $.ui.invalidate('ui.render')
       return {}
     }
@@ -1103,6 +1257,8 @@ export const register: Register = on => {
       void loadGit($).then(() => {
         gitLoading = false
         $.ui.invalidate('ui.render')
+        // What is on this PC is drawn first; asking the remote may take a while.
+        void fetchGit($)
       })
     }
     const git = gitRows === null ? null : [...gitRows].sort((a, b) => a.path.localeCompare(b.path)).map(shapeRow)
@@ -1111,7 +1267,7 @@ export const register: Register = on => {
         <Client
           key="git"
           module="./files.tsx"
-          props={{ mode: 'git', rows: [], git, gitNote, gitNotRepo, summary: summaryText, summaryBusy, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }}
+          props={{ mode: 'git', rows: [], git, gitNote, gitNotRepo, gitInfo, gitPushing, gitMessage, gitRemote, gitConfirm: gitArmed?.key ?? null, summary: summaryText, summaryBusy, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }}
           width="100%"
           height={bodyRows(e)}
           autoFocus

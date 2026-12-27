@@ -5,11 +5,11 @@
 It opens by itself when a session starts (you can [turn that off](#opening-and-closing-it)), and you can open or close it at any time with `/side-pane` or by asking Claude. It also opens when a question from the [guard](../guard-and-audit) was approved automatically because nobody answered. Once open, it updates as Claude works. It has four tabs:
 
 - **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed.
-- **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes.
+- **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes. A status block on top says whether your work is committed, pushed and released and which key is next: commit (`c`), push (`p`) or release a new version (`z`).
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 
-The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service. The summary leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
+The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for: the Git tab's question to your repository's remote, the commits you push with `p`, the release you ask for with `z`, and what you send with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service. The summary leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
 
 ## What you need
 
@@ -83,6 +83,16 @@ In the viewer, ↑/↓ scroll a line, Space a page, Home and End jump; clicking 
 In the Files (Changes and Explorer views) and Git tabs, `o` on a file opens its folder in Total Commander with the cursor on that file (Windows Explorer with the file selected if Total Commander is not found). Enter opens the selected file with `explorer.exe`, so Windows picks the program. Only files in the list can be opened, and only documents, data, images and code types that Windows doesn't run (`.md`, `.txt`, `.json`, `.csv`, `.ts`, `.png`, `.pdf`, `.docx` and similar). Anything else, such as a program, a script (`.bat`, `.ps1`, `.js`, `.py`), a shortcut, a web page or a file with no extension, is shown selected in Explorer instead, so a file Claude wrote never runs from a key press.
 
 Only changes made through Claude's Write, Edit and NotebookEdit tools are tracked. Shell commands such as `mv`, `rm` or `sed -i` are not.
+
+### Git
+
+The top of the tab has three lines, **Committed**, **Pushed** and **Released** (the newest tag counts as the last release), and **Next:** with the key to press. Below them are the changed files, or the newest commits when nothing is left to commit.
+
+- To get these right, the tab runs `git fetch --tags` when it first opens and on `r`, never on a timer. It opens no sign-in window, runs no hooks, and skips a repository whose own settings name a program to run. If the remote cannot be reached, it says "unknown" instead of guessing.
+- `p` pushes (never forced), when there is something to push.
+- `z` sends Claude a request, as yours, to release a new version following the project's own instructions. It needs everything committed.
+- Push and release need a second press within 15 seconds.
+- The tab is read again when you switch to it and after Claude runs a `git` or `gh` command.
 
 ### Agents
 

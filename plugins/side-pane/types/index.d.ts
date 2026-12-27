@@ -32,6 +32,22 @@ export type AgentRun = {
   endKnown?: boolean
 }
 
+/** Where the repository stands, for the Git tab. Read again with the list; not saved. */
+export type GitInfo = {
+  /** Empty when no branch is checked out. */
+  branch: string
+  /** The remote branch it tracks, such as `origin/main`; empty when none. */
+  upstream: string
+  hasRemote: boolean
+  /** Commits not pushed yet / on the remote but not here (as of the last fetch). */
+  ahead: number
+  behind: number
+  /** The newest tag reachable from here, taken as the last release; empty when none. */
+  tag: string
+  sinceTag: number
+  commits: { hash: string; when: string; subject: string; unpushed: boolean }[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'side-pane': {

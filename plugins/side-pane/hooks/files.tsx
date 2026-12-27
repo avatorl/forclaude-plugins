@@ -4,6 +4,8 @@
 // what `git status` reports. register.tsx passes the rows and the mode.
 import type { ClientModule } from 'claude-code'
 
+import type { GitInfo } from '../types'
+
 type Row = {
   path: string
   name: string
@@ -29,6 +31,12 @@ type Props = {
   git?: Row[] | null
   gitNote?: string
   gitNotRepo?: boolean
+  // Branch, push and release state; which key waits for its second press; a running push; the last result.
+  gitInfo?: GitInfo | null
+  gitConfirm?: 'push' | 'release' | null
+  gitPushing?: boolean
+  gitRemote?: { at: number | null; failed: boolean; busy: boolean }
+  gitMessage?: string
   summary?: string
   summaryBusy?: boolean
   cols?: number
@@ -279,7 +287,68 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // Number of items in the list now showing, and how many screen rows each takes.
   const n = explorer ? entries.length : rows.length
   const per = explorer ? 1 : PER
-  const HEADER = mode === 'session' ? 1 : 0
+  // The Git tab starts with where the work stands: committed, pushed, released, and
+  // the key to press next. null outside a repository or before git has been read.
+  const info = mode === 'git' && !props.gitNotRepo && !props.gitNote && props.git != null ? (props.gitInfo ?? null) : null
+  const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
+  const dirty = rows.length
+  const hasCommits = !!info && info.commits.length > 0
+  const unsure = !!info && info.hasRemote && !!props.gitRemote?.failed
+  const canPush = hasCommits && !!info!.branch && info!.hasRemote && (info!.ahead > 0 || !info!.upstream)
+  const canRelease = hasCommits && dirty === 0 && !unsure && info!.behind === 0 && (!info!.tag || info!.sinceTag > 0)
+  const status: { text: string; color: string; bold?: boolean }[] = []
+  if (info) {
+    status.push(
+      dirty > 0
+        ? { text: `● Committed: ${plural(dirty, 'file')} not yet`, color: 'yellow' }
+        : hasCommits ? { text: '✔ Committed: everything', color: 'green' } : { text: '– No commits yet', color: DARK },
+    )
+    const behind = info.behind > 0 ? ` · ${info.behind} behind` : ''
+    status.push(
+      !info.hasRemote
+        ? { text: '– Pushed: no remote to push to', color: DARK }
+        : !info.upstream
+          ? { text: '↑ Pushed: this branch never was', color: 'yellow' }
+          : info.ahead > 0
+            ? { text: `↑ Pushed: ${plural(info.ahead, 'commit')} not yet${behind}`, color: 'yellow' }
+            : info.behind > 0
+              ? { text: `↓ Pushed: yes, but ${info.behind} behind`, color: 'red' }
+              : unsure
+                ? { text: '? Pushed: was, when last checked', color: 'yellow' }
+                : { text: `✔ Pushed: to ${info.upstream}`, color: 'green' },
+    )
+    status.push(
+      unsure
+        ? { text: '? Released: unknown', color: 'yellow' }
+        : !info.tag
+          ? { text: '– Released: never (no tag)', color: DARK }
+          : info.sinceTag > 0
+            ? { text: `● Released: ${plural(info.sinceTag, 'commit')} since ${info.tag}`, color: 'yellow' }
+            : { text: `✔ Released: ${info.tag}${dirty > 0 ? ' (before these changes)' : ''}`, color: 'green' },
+    )
+    const next = dirty > 0 ? 'c to commit' : canPush ? 'p to push' : info.behind > 0 ? 'pull first (ask Claude)' : unsure ? 'r to check the remote again' : canRelease ? 'z to release' : 'nothing to do'
+    status.push({ text: `Next: ${next}`, color: 'white', bold: true })
+    const at = props.gitRemote?.at ? new Date(props.gitRemote.at).toTimeString().slice(0, 5) : ''
+    status.push({
+      text: !info.hasRemote ? `Branch ${info.branch}` : props.gitRemote?.busy ? 'Checking the remote…' : unsure ? `Could not reach the remote${at ? ` since ${at}` : ''}` : at ? `Remote checked at ${at}` : 'Remote not checked yet',
+      color: DARK,
+    })
+  }
+  // The question before a push or release, or what happened last, broken into lines
+  // here so that the list's place on screen stays known.
+  const notice = !info ? '' : props.gitPushing ? 'Pushing…'
+    : props.gitConfirm === 'push' ? `Press p again to push ${info.upstream ? `${plural(info.ahead, 'commit')} to ${info.upstream}` : `${info.branch} to origin`}`
+    : props.gitConfirm === 'release' ? 'Press z again to have Claude release a new version'
+    : (props.gitMessage ?? '')
+  const noticeWidth = Math.max(8, Math.min(surface.columns || 40, props.cols ?? 40) - 1)
+  const noticeLines: string[] = []
+  for (const word of notice.split(' ').filter(Boolean)) {
+    const last = noticeLines.length - 1
+    if (last >= 0 && noticeLines[last]!.length + 1 + word.length <= noticeWidth) noticeLines[last] += ` ${word}`
+    else noticeLines.push(word)
+  }
+  // Rows above the list: the Files tab's two buttons, or the Git tab's status block.
+  const HEADER = mode === 'session' ? 1 : info && !surface.state?.summary && !props.view ? status.length + noticeLines.length + 1 : 0
   // The name of the folder being shown: the last part of its path.
   const hereName = (props.explorerDir ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
   // Keeps the other parts of the state when one part changes.
@@ -387,6 +456,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     if (k.key === 'r' && mode === 'git') return surface.post({ git: true })
     // `c`: ask the hooks module to start the commit helper (only with changes listed).
     if (k.key === 'c' && mode === 'git' && rows.length > 0) return surface.post({ commit: true })
+    // `p`: push; `z`: new release. Each only when it applies.
+    if (k.key === 'p' && canPush) return surface.post({ push: true })
+    if (k.key === 'z' && canRelease) return surface.post({ release: true })
     // `i`: create a repository, offered only when git said there is none here.
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
     // Files tab: left and right switch between Changes and Explorer.
@@ -431,7 +503,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // half of the text one page up, in the lower half one page down.
     if (viewing) return vscroll(vtop + (p.y - HEADER < vrows / 2 ? -vrows : vrows))
     // The header row holds the two view names.
-    if (HEADER > 0 && p.y < HEADER) return put(p.x < CHANGES_COL ? { sel: -1, top: 0, sub: 'explorer' } : { sel: 0, top: 0, sub: 'changes' })
+    if (mode === 'session' && p.y < HEADER) return put(p.x < CHANGES_COL ? { sel: -1, top: 0, sub: 'explorer' } : { sel: 0, top: 0, sub: 'changes' })
+    if (p.y < HEADER) return
     const y = p.y - HEADER
     const i = top + Math.floor(y / per)
     if (y >= 0 && y < visible * per && i < n) {
@@ -466,9 +539,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     hint2 = 'r refresh'
   } else if (rows.length > 0) {
     hint1 = '↑/↓ select · Enter open · v view · d diff'
-    hint2 = 'c commit · s summary · r refresh · @ path'
+    hint2 = `c commit · ${canPush ? 'p push · ' : ''}s summary · r · @ path`
   } else {
-    hint1 = 'r refresh'
+    hint1 = canPush ? 'p push · r refresh' : canRelease ? 'z release · r refresh' : 'r refresh'
     hint2 = ''
   }
   const footer = (
@@ -486,12 +559,41 @@ const Files: ClientModule<Props, State> = (props, surface) => {
           <Text color={DARK}>{clipEnd(`changed ${what}`, Math.max(0, width - `${rows.length} `.length))}</Text>
         </Text>
       ) : (
-        <Text color={DARK}>{clipEnd(empty, width)}</Text>
+        <Text color={DARK}>{clipEnd(info ? 'Newest commits: ↑ not pushed, ✔ pushed' : empty, width)}</Text>
       )}
       <Text color={DARK}>{clipEnd(hint1, width)}</Text>
       <Text color={DARK}>{clipEnd(hint2, width)}</Text>
     </Box>
   )
+
+  // The status block at the top of the Git tab.
+  const statusBlock = () =>
+    HEADER > 0 && mode === 'git' ? (
+      <Box flexDirection="column">
+        {status.map((line, i) => (
+          <Text key={String(i)} color={line.color} bold={line.bold}>{clipEnd(line.text, width)}</Text>
+        ))}
+        {noticeLines.map((line, i) => (
+          <Text key={`n${i}`} bold color="#ffd43b">{line}</Text>
+        ))}
+        <Text> </Text>
+      </Box>
+    ) : null
+
+  // With nothing to commit, the newest commits fill the list's place.
+  const history = () => {
+    if (!info || dirty > 0) return null
+    const room = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - 4 - HEADER) / 2)) : 5
+    return info.commits.slice(0, room).map(commit => (
+      <Box key={commit.hash} flexDirection="column">
+        <Box flexDirection="row">
+          <Text color={commit.unpushed ? 'yellow' : 'green'}>{commit.unpushed ? '↑ ' : '✔ '}</Text>
+          <Text>{clipEnd(commit.subject, width - 2)}</Text>
+        </Box>
+        <Text color={DARK}>{clipEnd(`  ${commit.hash} · ${commit.when}`, width)}</Text>
+      </Box>
+    ))
+  }
 
   // Files tab header: the two views as buttons, the one showing in brackets. A
   // click on the left half picks Explorer, on the right half Changes.
@@ -507,6 +609,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   return (
     <Box flexDirection="column" height="100%">
       {header}
+      {statusBlock()}
       <Box flexDirection="column" flexGrow={1}>
         {showSummary ? (
           <Box flexDirection="column">
@@ -514,6 +617,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
             <Text wrap="wrap">{props.summaryBusy ? 'Summarising the changes…' : props.summary || 'No summary yet. Press r to try again.'}</Text>
           </Box>
         ) : null}
+        {showSummary || viewing ? null : history()}
         {viewing
           ? vlines.slice(vtop, vtop + vrows).map((ln, k) => (
               <Box key={String(k)} flexDirection="row">
