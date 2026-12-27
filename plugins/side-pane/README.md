@@ -92,7 +92,7 @@ The top of the tab has three lines, **Committed**, **Pushed** and **Released** (
 - `p` pushes (never forced), when there is something to push.
 - `z` sends Claude a request, as yours, to release a new version following the project's own instructions. It needs everything committed, and is offered only when the project already has a release tag with newer commits: make a project's first release yourself, or ask Claude in the chat.
 - Push and release need a second press within 15 seconds.
-- The tab is read again when you switch to it and after Claude runs a `git` or `gh` command.
+- The tab is read again when you switch to it and after Claude runs a `git` or `gh` command. After `/cd`, the pane follows the new folder within 5 seconds.
 
 ### Agents
 

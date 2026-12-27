@@ -405,6 +405,32 @@ let gitRemote: { at: number | null; failed: boolean; busy: boolean } = { at: nul
 // What happened last (a push that failed, a release that was asked for), and whether a push is running.
 let gitMessage = ''
 let gitPushing = false
+// The session folder that the lists were read for ('' until first known).
+let shownFolder = ''
+
+// After /cd everything shown belongs to the old folder, so it is forgotten and read
+// again. A push or release waiting for its second press is dropped too, so that the
+// press cannot act on another repository than the one it was asked about.
+// Returns true when the folder had changed.
+const followFolder = async ($: any): Promise<boolean> => {
+  const now: string = await $.session.cwd().catch(() => '')
+  if (!now || now === shownFolder) return false
+  const changed = shownFolder !== ''
+  shownFolder = now
+  if (!changed) return false
+  gitRows = null
+  gitInfo = null
+  gitNote = ''
+  gitNotRepo = false
+  gitArmed = null
+  gitMessage = ''
+  gitRemote = { at: null, failed: false, busy: false }
+  summaryText = ''
+  viewDoc = null
+  explorerPath = ''
+  return true
+}
+
 // True while the first read for the Git tab is running, so it is started only once.
 let gitLoading = false
 // The Git view's `s` key: a short summary of the uncommitted changes, written by
@@ -630,11 +656,12 @@ export const register: Register = on => {
     let lastAuto = await newestAuto($).catch(() => '')
     let tick = 0
     let gitWasShown = false
+    await followFolder($)
     $.clock.every(5000, async () => {
       tick++
       const open: readonly any[] = await $.ui.panes().catch(() => [])
       const shown = (id: string) => open.some(p => p.id === id && p.isShown)
-      let redraw = false
+      let redraw = await followFolder($)
 
       // Coming back to the Git tab: commits may have been made elsewhere meanwhile.
       if (shown(GIT) && !gitWasShown && gitRows !== null) {
@@ -940,6 +967,11 @@ export const register: Register = on => {
     // `p` and `n` in the Git tab, offered when everything is committed: push, or ask
     // Claude for a new release. The first press only asks for the second one.
     if (fromList && (data?.push === true || data?.release === true)) {
+      // The folder may have changed since the tab was drawn: then only show the new one.
+      if (await followFolder($)) {
+        $.ui.invalidate('ui.render')
+        return {}
+      }
       const key = data.push === true ? ('push' as const) : ('release' as const)
       // A release with uncommitted changes would leave them out, so it needs a clean folder.
       // No release tag means no release from here: the first one is made outside this pane.

@@ -73,3 +73,16 @@ test('offers a release when there are commits since the last one', async ($, on)
   await ui.key({ key: 'z' })
   await shows(ui, /Press z again/)
 })
+
+test('after the folder changes, a waiting push is dropped', async ($, on) => {
+  const ran = repo(on)
+  let folder = 'D:\\x'
+  on('session.cwd', () => ({ value: folder }))
+  const ui: any = await $.ui.mount(GIT_TAB)
+  await ui.key({ key: 'r' })
+  await ui.key({ key: 'p' })
+  await shows(ui, /Press p again/)
+  folder = 'D:\\y'
+  await ui.key({ key: 'p' })
+  expect(ran.filter(l => l === 'git push')).toEqual([])
+})
