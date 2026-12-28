@@ -1,6 +1,6 @@
 {
   "name": "side-pane",
-  "version": "2.17.1",
+  "version": "2.17.2",
   "description": "A live side pane for Claude Code with four tabs: Files (an Explorer of the session folder, and the files Claude edited), Git (where your work stands, with keys to check, commit, push, release, undo a commit and try branches), Agents (subagents and how long they ran) and Audit (failed, blocked, asked-about and automatically approved tool calls).",
   "author": {
     "name": "avatorl",

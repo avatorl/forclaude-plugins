@@ -217,13 +217,12 @@ const openPanes = async ($: CanOpen & CanClose, focusId: string = FILES) => {
   return $.ui.open({ id: focusId, title: TITLES[focusId], backgroundColor: BG, focus: true })
 }
 
-// Opens the four tabs when a session starts. Unlike openPanes it never asks for
-// focus: that would take the keyboard from a person who is about to type.
-// Without focus the newest tab is the one that shows, so Files is opened last (and is
-// therefore the last tab in the row until the pane is opened again with /side-pane).
+// Opens the four tabs when a session starts, in their usual order. Unlike openPanes it
+// never asks for focus: that would take the keyboard from a person who is about to type.
+// Without focus the tab opened last is the one that shows, so the pane starts on Audit.
 const openAtStart = async ($: CanOpen & CanClose) => {
   for (const id of TABS) await $.ui.close({ id }).catch(() => undefined)
-  for (const id of [GIT, AGENTS, AUDIT, FILES]) await $.ui.open({ id, title: TITLES[id], backgroundColor: BG })
+  for (const id of TABS) await $.ui.open({ id, title: TITLES[id], backgroundColor: BG })
 }
 
 // Whether the pane opens by itself when a session starts. The choice is kept in the

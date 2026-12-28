@@ -23,9 +23,9 @@ const start = async ($: any, on: any, saved: Record<string, any>, isInteractive 
   return { ids: opened.map(p => p.id), focus: opened.some(p => p.focus), reply }
 }
 
-test('opens all four tabs at start, Files last so it shows, without taking the keyboard', async ($, on) => {
+test('opens all four tabs at start, in their usual order, without taking the keyboard', async ($, on) => {
   const r = await start($, on, {})
-  expect(r.ids).toEqual(['git', 'agents', 'audit', 'files'])
+  expect(r.ids).toEqual(['files', 'git', 'agents', 'audit'])
   expect(r.focus).toBe(false)
 })
 
