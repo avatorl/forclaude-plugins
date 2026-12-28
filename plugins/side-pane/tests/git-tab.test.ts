@@ -3,7 +3,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 // Answers git the way a clean repository with one unpushed commit would, and records every command.
-const repo = (on: any, offline = false, tag = '') => {
+const repo = (on: any, offline = false, tag = '', status = '') => {
   const ran: string[] = []
   mock.clock(on)
   mock.env(on, {})
@@ -17,6 +17,7 @@ const repo = (on: any, offline = false, tag = '') => {
       : line.endsWith(' remote') ? 'origin'
       : line.includes(' describe ') ? tag
       : line.includes('..HEAD') && line.includes('--count') ? '1'
+      : line.includes(' status ') ? status
       : line.includes(' log ') ? 'abc1234\t5 minutes ago\tFix it'
       : ''
     // "No risky setting" is answered with 1, like git does when nothing matches.
@@ -85,4 +86,34 @@ test('after the folder changes, a waiting push is dropped', async ($, on) => {
   folder = 'D:\\y'
   await ui.key({ key: 'p' })
   expect(ran.filter(l => l === 'git push')).toEqual([])
+})
+
+test('c tells Claude that the person started the commit', async ($, on) => {
+  repo(on, false, '', ' M a.txt\0')
+  const notes: string[] = []
+  const spawned: string[] = []
+  on('ui.toast', () => ({ value: undefined }))
+  on('agent.spawn', (_: any, e: any) => (spawned.push(e.subagent_type ?? e.subagentType), { model: 'haiku', agentId: 'a1' }))
+  on('session.append', { door: 'note' }, ($: any, e: any, next: any) => {
+    notes.push(e.message.content[0].text)
+    return next(e)
+  })
+  const ui: any = await $.ui.mount(GIT_TAB)
+  await ui.key({ key: 'r' })
+  await ui.key({ key: 'c' })
+  expect(spawned).toEqual(['side-pane:committer'])
+  expect(notes.join()).toContain('pressed `c` in the side pane')
+})
+
+test('z pressed twice starts the releaser agent', async ($, on) => {
+  repo(on, false, 'v1.0.0')
+  const agents: string[] = []
+  on('ui.toast', () => ({ value: undefined }))
+  on('agent.spawn', (_: any, e: any) => (agents.push(e.subagent_type ?? e.subagentType), { model: 'sonnet', agentId: 'r1' }))
+  const ui: any = await $.ui.mount(GIT_TAB)
+  await ui.key({ key: 'r' })
+  await ui.key({ key: 'z' })
+  expect(agents).toEqual([])
+  await ui.key({ key: 'z' })
+  expect(agents).toEqual(['side-pane:releaser'])
 })

@@ -340,7 +340,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // here so that the list's place on screen stays known.
   const notice = !info ? '' : props.gitPushing ? 'Pushing…'
     : props.gitConfirm === 'push' ? `Press p again to push ${info.upstream ? `${plural(info.ahead, 'commit')} to ${info.upstream}` : `${info.branch} to origin`}`
-    : props.gitConfirm === 'release' ? 'Press z again to have Claude release a new version'
+    : props.gitConfirm === 'release' ? 'Press z again to have an agent release a new version'
     : (props.gitMessage ?? '')
   const noticeWidth = Math.max(8, Math.min(surface.columns || 40, props.cols ?? 40) - 1)
   const noticeLines: string[] = []

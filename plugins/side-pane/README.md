@@ -9,7 +9,7 @@ It opens by itself when a session starts (you can [turn that off](#opening-and-c
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 
-The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for: the Git tab's question to your repository's remote, the commits you push with `p`, the release you ask for with `z`, and what you send with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service. The summary leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
+The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for: the Git tab's question to your repository's remote, the commits you push with `p`, the release you ask for with `z` (made by the `releaser` agent on your session's own model service), and what you send with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service. The summary leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
 
 ## What you need
 
@@ -89,10 +89,22 @@ Only changes made through Claude's Write, Edit and NotebookEdit tools are tracke
 The top of the tab has three lines, **Committed**, **Pushed** and **Released** (the newest tag counts as the last release), and **Next:** with the key to press. Below them are the changed files, or the newest commits when nothing is left to commit.
 
 - To get these right, the tab runs `git fetch --tags` when it first opens and on `r`, never on a timer. It opens no sign-in window, runs no hooks, and skips a repository whose own settings name a program to run. If the remote cannot be reached, it says "unknown" instead of guessing.
+- `c` runs the plugin's `committer` agent, which commits the changes. Claude gets a note that you started it, which it reads with your next request or its current work.
 - `p` pushes (never forced), when there is something to push.
-- `z` sends Claude a request, as yours, to release a new version following the project's own instructions. It needs everything committed, and is offered only when the project already has a release tag with newer commits: make a project's first release yourself, or ask Claude in the chat.
+- `z` runs the plugin's `releaser` agent, which releases a new version. Press `c` first; there is no need to press `p` since releasing pushes too. It cannot ask you questions: if something is unclear or a test fails it stops, and its report shows on the tab. It needs everything committed, and is offered only when the project already has a release tag with newer commits: make a project's first release yourself, or ask Claude in the chat. Claude gets a note that you started it. While it runs, `c` and `p` wait.
 - Push and release need a second press within 15 seconds.
 - The tab is read again when you switch to it and after Claude runs a `git` or `gh` command. After `/cd`, the pane follows the new folder within 5 seconds.
+
+#### The agents behind `c` and `z`
+
+Both are installed with the plugin. Each file holds the agent's model and instructions. You can also ask for them in the chat, as `side-pane:committer` and `side-pane:releaser`.
+
+| Agent | Model | What it does |
+|---|---|---|
+| [`committer`](agents/committer.md) | haiku | Commits in the style of the project's history, leaving out secrets and build output. Commits only what you staged, if you staged something. Never pushes or rewrites history. |
+| [`releaser`](agents/releaser.md) | sonnet | Picks the version, runs the tests, tags and publishes, following the project's instructions. Stops if the project does not do releases, something is unclear or a check fails. Never force-pushes or moves a tag. |
+
+To tell `releaser` that a project has no releases, say so in that project's `CLAUDE.md`.
 
 ### Agents
 
@@ -102,6 +114,7 @@ Each subagent launched through the Agent tool is listed with its type, descripti
 
 | File | What it does |
 |---|---|
+| `agents/committer.md`, `agents/releaser.md` | The agents that `c` and `z` run. |
 | `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill call, the timer, and the data behind each tab |
 | `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse) |
 | `hooks/files.tsx` | The Explorer, Changes and Git lists, and the file and diff viewer (a client module) |

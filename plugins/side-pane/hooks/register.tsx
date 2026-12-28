@@ -29,20 +29,15 @@ const MAX_FILES = 200
 // Makes each agent run's id unique within a millisecond.
 let runCounter = 0
 
-// The Git view's `c` key starts a small helper agent (on haiku) that commits the
-// changes. This description marks that agent, so the Agent hook below can tell it
-// from the agents Claude launches (the plugin lists it itself).
+// The Git view's `c` key runs the plugin's `committer` agent and `z` its `releaser`
+// agent (agents/*.md), which hold the model and the instructions. These
+// descriptions mark those runs, so the Agent hook below can tell them from the
+// agents Claude launches (the plugin lists them itself).
 const COMMIT_DESC = 'Commit changes (side-pane)'
-const COMMIT_PROMPT =
-  'Commit the current uncommitted changes in this git repository. ' +
-  'You are already in the repository folder: never use cd. ' +
-  'Run each git command on its own, as a single plain command with no && or ; and no command substitution, ' +
-  'and use only git status, git diff, git add and git commit (no rev-parse, log or other commands). ' +
-  'First run git status, then git diff to see the changes. Stage files by name with git add <file> (never git add -A), ' +
-  'and leave out anything that looks like a secret or credential (environment-variable files, private keys, tokens, passwords), saying so. ' +
-  'Then commit with one command of the form git commit -m "<short imperative message saying what changed>" ' +
-  '-m "Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>". Do not push. ' +
-  'Reply with the commit message, or the reason you did not commit.'
+// Told to Claude when `c` starts the helper, so it knows the commit was the person's doing.
+const COMMIT_NOTE =
+  'The user pressed `c` in the side pane to commit: a helper agent started by the side-pane plugin ' +
+  'is committing the uncommitted changes (it does not push). You did not start it, and there is nothing you need to do.'
 // The Explorer view's current folder (absolute). Empty until first drawn, then it
 // is the session's folder; the person can go down into subfolders and back up, but
 // never above the session's folder.
@@ -79,7 +74,6 @@ const openFolder = async ($: any, path: string, isFile = false): Promise<void> =
 }
 
 // True while that agent runs, so a second press of `c` does not start another.
-let commitRunning = false
 
 // True while an agent may be running: set when an Agent call starts or returns,
 // cleared by the timer once none is running. Only then does the timer redraw
@@ -396,13 +390,13 @@ let gitNote = ''
 let gitNotRepo = false
 // Branch, push and release state shown on the Git tab. null = not read, or not a repository.
 let gitInfo: GitInfo | null = null
-// `p` (push) and `n` (new release) publish something, so each needs a second press
+// `p` (push) and `z` (new release) publish something, so each needs a second press
 // within CONFIRM_MS. This holds which key is waiting for it, and since when.
 let gitArmed: { key: 'push' | 'release'; at: number } | null = null
 const CONFIRM_MS = 15_000
 // When the remote was last asked for news: the time it answered, or that it did not.
 let gitRemote: { at: number | null; failed: boolean; busy: boolean } = { at: null, failed: false, busy: false }
-// What happened last (a push that failed, a release that was asked for), and whether a push is running.
+// What happened last (a push that failed, a release agent's report), and whether a push is running.
 let gitMessage = ''
 let gitPushing = false
 // The session folder that the lists were read for ('' until first known).
@@ -569,11 +563,88 @@ const pushGit = async ($: any): Promise<void> => {
   $.ui.invalidate('ui.render')
 }
 
-// What Claude is asked to do when the person presses `n` twice.
-const RELEASE_PROMPT =
-  'Release a new version of the project in this folder. Follow the project\'s own release instructions: ' +
-  'pick the next version number, run the tests, commit, push, build the release files and publish the release. ' +
-  'Tell me the version and the link when done. If something is unclear or a check fails, stop and ask me.'
+const RELEASE_DESC = 'Release a new version (side-pane)'
+const RELEASE_NOTE =
+  'The user pressed `z` twice in the side pane: a helper agent started by the side-pane plugin is releasing ' +
+  'a new version. You did not start it. Until it has finished, do not commit, push or release in this repository ' +
+  'yourself. If its report reaches you, tell the user the outcome.'
+
+// The agents the Git tab can start. Both change the repository, so only one runs at a time.
+// WARNING: a release is public and hard to undo. What the agent may do is set by its
+// file in agents/, and the person's permission settings apply to each command it runs.
+const HELPERS = {
+  commit: { name: 'Commit', agent: 'side-pane:committer', desc: COMMIT_DESC, prompt: 'Commit the current changes in this repository. The user asked for this from the side pane.', note: COMMIT_NOTE, minutes: 5 },
+  release: { name: 'Release', agent: 'side-pane:releaser', desc: RELEASE_DESC, prompt: 'Release a new version of the project in this folder. The user asked for this from the side pane.', note: RELEASE_NOTE, minutes: 30 },
+} as const
+let helperRunning: keyof typeof HELPERS | null = null
+// The release helper's id, so that its final report can be told from other agents' ones.
+let releaseAgentId = ''
+
+// Starts a helper agent, lists it on the Agents tab, leaves Claude a note about it, and
+// reads git again when it stops.
+const runHelper = async ($: any, type: keyof typeof HELPERS): Promise<void> => {
+  const helper = HELPERS[type]
+  if (helperRunning) {
+    $.ui.toast(`A ${helperRunning} is already running.`)
+    return
+  }
+  // Claim the slot before the first await: a second key press that arrives while the
+  // agent is still starting must see it taken, or two agents would start.
+  helperRunning = type
+  const started = await $.agent
+    .spawn({ prompt: helper.prompt, description: helper.desc, subagentType: helper.agent })
+    .catch(() => undefined)
+  if (!started || 'deny' in started) {
+    helperRunning = null
+    const why = started && 'deny' in started && started.deny ? ` Claude Code said: ${started.deny}` : ''
+    $.ui.toast(`The ${type} could not be started. Update or reinstall the side-pane plugin, then try again.${why}`)
+    return
+  }
+  const runId = `${Date.now()}-${runCounter++}`
+  const agentId = started.agentId
+  // The model the agent's file chose.
+  const model = started.model
+  if (type === 'release') releaseAgentId = agentId ?? ''
+  watching = true // so the Agents tab keeps its run time current
+  await update($, agents, l =>
+    [{ id: runId, type, description: helper.desc, status: 'running' as const, model, agentId, startedAt: Date.now() }, ...l].slice(0, MAX_AGENTS),
+  )
+  $.ui.toast(`${helper.name} started (${model}). See the Agents tab.`)
+  // Claude reads the note with its next request. It starts no turn, and the helper
+  // goes on even if the note cannot be added.
+  void $.session.append({ message: { type: 'user', content: [{ type: 'text', text: helper.note }] } }).catch(() => undefined)
+  // Every 2 s, until the agent stops (or its time is up): then record how it ended,
+  // read git again and tell the person.
+  const startedAt = Date.now()
+  const timer = $.clock.every(2000, async () => {
+    // No answer to the question "who is running" is not the same as "it has finished".
+    const live: any[] | undefined = await $.agent.list().catch(() => undefined)
+    const info = live?.find(i => i.id === agentId)
+    const over = Date.now() - startedAt > helper.minutes * 60 * 1000
+    const unfinished = !live || info?.taskStatus === 'running'
+    if (unfinished && !over) return
+    timer.cancel()
+    helperRunning = null
+    if (unfinished) {
+      $.ui.toast(`The ${type} is taking more than ${helper.minutes} minutes. Check the Agents tab, then press r in the Git tab.`)
+      return
+    }
+    const failed = info?.taskStatus === 'failed' || info?.taskStatus === 'killed'
+    const now = Date.now()
+    await update($, agents, l =>
+      l.map(a => (a.id === runId ? { ...a, status: failed ? ('failed' as const) : ('done' as const), endedAt: now, endKnown: true } : a)),
+    )
+    await loadGit($)
+    // A release made on GitHub creates its tag only there, so the remote is asked too.
+    if (type === 'release') await fetchGit($)
+    $.ui.invalidate('ui.render')
+    $.ui.toast(
+      failed ? `The ${type} agent failed. Check the Agents tab.`
+        : type === 'release' ? 'The release agent finished. Its report is on the Git tab.'
+        : 'Commit finished. The Git view was refreshed.',
+    )
+  })
+}
 
 // Reads the Git tab's list again: the changed files and, for tracked ones, their line counts.
 const loadGit = async ($: any): Promise<void> => {
@@ -633,9 +704,6 @@ const isListed = async ($: any, path: string): Promise<boolean> =>
   (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
 
 export const register: Register = on => {
-  // At session start: register /side-pane, start the timer and open the pane, unless
-  // the person turned auto-open off. The pane also opens by itself (on Audit) when a
-  // guard question was approved automatically; auto-open does not affect that.
   on('session.start', async ($, e, next) => {
     // Newer versions of Claude Code refuse this name, because the plugin's skill already
     // has it. That must not stop the rest, or the timer below would never start.
@@ -776,10 +844,23 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The release helper's last words say what was released, or why it stopped, so they
+  // are shown on the Git tab.
+  on('turn.complete', async ($, e, next) => {
+    if (releaseAgentId && e.agentId === releaseAgentId) {
+      const report = clean(e.answer)
+      gitMessage = report
+        ? `Release agent: ${report.length > 400 ? `${report.slice(0, 400)}…` : report}`
+        : 'The release agent ended without a report. Check the Agents tab.'
+      $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
   // Agents tab: every subagent Claude launches, running then done or failed.
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    // The commit helper started by the Git view is listed by its own code.
-    if (clean(e.description) === COMMIT_DESC) return next(e)
+    // The helpers started by the Git view are listed by its own code.
+    if (clean(e.description) === COMMIT_DESC || clean(e.description) === RELEASE_DESC) return next(e)
     const id = `${Date.now()}-${runCounter++}`
     const run: AgentRun = {
       id,
@@ -964,8 +1045,8 @@ export const register: Register = on => {
       if (!summaryBusy) void summarise($)
       return {}
     }
-    // `p` and `n` in the Git tab, offered when everything is committed: push, or ask
-    // Claude for a new release. The first press only asks for the second one.
+    // `p` and `z` in the Git tab, offered when everything is committed: push, or start
+    // the release helper. The first press only asks for the second one.
     if (fromList && (data?.push === true || data?.release === true)) {
       // The folder may have changed since the tab was drawn: then only show the new one.
       if (await followFolder($)) {
@@ -975,6 +1056,10 @@ export const register: Register = on => {
       const key = data.push === true ? ('push' as const) : ('release' as const)
       // A release with uncommitted changes would leave them out, so it needs a clean folder.
       // No release tag means no release from here: the first one is made outside this pane.
+      if (helperRunning) {
+        $.ui.toast(`A ${helperRunning} is running. Try again when it has finished.`)
+        return {}
+      }
       if (!gitInfo || gitPushing || (key === 'release' && ((gitRows ?? []).length > 0 || !gitInfo.tag))) return {}
       if (gitArmed?.key !== key || Date.now() - gitArmed.at > CONFIRM_MS) {
         const armed = { key, at: Date.now() }
@@ -995,64 +1080,14 @@ export const register: Register = on => {
       if (key === 'push') {
         void pushGit($)
       } else {
-        // Sent as the person's own request, because their two key presses made it.
-        void $.prompt.submit({ text: RELEASE_PROMPT, asUser: true }).catch(() => undefined)
-        gitMessage = 'Asked Claude to release a new version. It starts when the current work is done.'
-        $.ui.invalidate('ui.render')
+        await runHelper($, 'release')
       }
       return {}
     }
-    // `c` in the Git tab: a helper agent on haiku commits the changes. The
-    // person's permission settings apply to it as to any agent. It is listed on the
-    // Agents tab, and the Git tab is read again when it finishes.
+    // `c` in the Git tab: the committer agent commits the changes. The
+    // person's permission settings apply to it as to any agent.
     if (fromList && data?.commit === true) {
-      if (commitRunning) {
-        $.ui.toast('A commit is already running.')
-        return {}
-      }
-      // Claim the slot before the first await: a second `c` that arrives while the
-      // agent is still starting must see it taken, or two agents would start.
-      commitRunning = true
-      const started = await $.agent
-        .spawn({ prompt: COMMIT_PROMPT, description: COMMIT_DESC, subagentType: 'general-purpose', model: 'haiku' })
-        .catch(() => undefined)
-      if (!started || 'deny' in started) {
-        commitRunning = false
-        $.ui.toast(`The commit could not be started${started && 'deny' in started && started.deny ? `: ${started.deny}` : '.'}`)
-        return {}
-      }
-      const runId = `${Date.now()}-${runCounter++}`
-      const agentId = started.agentId
-      watching = true // so the Agents tab keeps its run time current
-      await update($, agents, l =>
-        [{ id: runId, type: 'commit', description: COMMIT_DESC, status: 'running' as const, model: 'haiku', agentId, startedAt: Date.now() }, ...l].slice(0, MAX_AGENTS),
-      )
-      $.ui.toast('Commit started (haiku). See the Agents tab.')
-      // Every 2 s, until the agent stops (or 5 minutes pass): then record how it
-      // ended, read git again and tell the person.
-      const startedAt = Date.now()
-      const timer = $.clock.every(2000, async () => {
-        // No answer to the question "who is running" is not the same as "it has finished".
-        const live: any[] | undefined = await $.agent.list().catch(() => undefined)
-        const info = live?.find(i => i.id === agentId)
-        const over = Date.now() - startedAt > 5 * 60 * 1000
-        const unfinished = !live || info?.taskStatus === 'running'
-        if (unfinished && !over) return
-        timer.cancel()
-        commitRunning = false
-        if (unfinished) {
-          $.ui.toast('The commit is taking more than 5 minutes. Check the Agents tab, then press r in the Git tab.')
-          return
-        }
-        const failed = info?.taskStatus === 'failed' || info?.taskStatus === 'killed'
-        const now = Date.now()
-        await update($, agents, l =>
-          l.map(a => (a.id === runId ? { ...a, status: failed ? ('failed' as const) : ('done' as const), endedAt: now, endKnown: true } : a)),
-        )
-        await loadGit($)
-        $.ui.invalidate('ui.render')
-        $.ui.toast(failed ? 'The commit agent failed. Check the Agents tab.' : 'Commit finished. The Git view was refreshed.')
-      })
+      await runHelper($, 'commit')
       return {}
     }
     // `i` in the Git tab, offered when the folder is not in a repository.
