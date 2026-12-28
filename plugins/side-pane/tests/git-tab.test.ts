@@ -139,7 +139,7 @@ test('z pressed twice starts the releaser agent', async ($, on) => {
   expect(types()).toEqual(['side-pane:releaser'])
 })
 
-test('never releases from an experiment', async ($, on) => {
+test('never releases from a branch', async ($, on) => {
   const { toasts } = repo(on, { tag: 'v1.0.0', branch: 'try', branches: ['main', 'try'], upstream: '', own: 1 })
   const { types } = agents(on)
   const ui = await open($)
@@ -234,21 +234,21 @@ for (const [name, over, why] of KEPT)
     expect(toasts.join()).toContain(why)
   })
 
-test('b starts an experiment, and q leaves without doing anything', async ($, on) => {
+test('b starts a branch, and q leaves without doing anything', async ($, on) => {
   const { did } = repo(on)
   const ui = await open($)
   await ui.key({ key: 'b' })
-  await shows(ui, /> Start a new experiment/)
+  await shows(ui, /> Start a new branch/)
   await ui.key({ key: 'q' })
-  await hides(ui, /Start a new experiment/)
+  await hides(ui, /Start a new branch/)
   expect(did('git switch')).toEqual([])
   await ui.key({ key: 'b' })
   await ui.key({ key: 'return' })
   expect(did('git switch').length).toBe(1)
-  expect(did('git switch')[0]).toMatch(/^git switch -q --no-track -c experiment-\d{4}-\d\d-\d\d$/)
+  expect(did('git switch')[0]).toMatch(/^git switch -q --no-track -c branch-\d{4}-\d\d-\d\d$/)
 })
 
-test('b goes back to an experiment that was set aside, but not with uncommitted files', async ($, on) => {
+test('b goes back to a branch that was set aside, but not with uncommitted files', async ($, on) => {
   const { git, did, toasts } = repo(on, { branches: ['main', 'try'], setAside: 'try\t2 days ago', status: ' M a.txt\0' })
   const ui = await open($)
   await ui.key({ key: 'b' })
@@ -262,12 +262,12 @@ test('b goes back to an experiment that was set aside, but not with uncommitted 
   expect(did('git switch')).toEqual(['git switch -q --no-guess --no-overwrite-ignore try'])
 })
 
-const EXPERIMENT = { branch: 'try', branches: ['main', 'try'], upstream: '', own: 2 }
+const SIDE = { branch: 'try', branches: ['main', 'try'], upstream: '', own: 2 }
 
-test('an experiment is merged only on the second Enter', async ($, on) => {
-  const { did } = repo(on, EXPERIMENT)
+test('a branch is merged only on the second Enter', async ($, on) => {
+  const { did } = repo(on, SIDE)
   const ui = await open($)
-  await shows(ui, /experiment, 2 commits not in main/)
+  await shows(ui, /try \(2 commits not in main\)/)
   await shows(ui, /Next: b to keep/)
   await ui.key({ key: 'b' })
   await ui.key({ key: 'return' })
@@ -285,7 +285,7 @@ test('an experiment is merged only on the second Enter', async ($, on) => {
 })
 
 test('a conflict stops the merge before anything is changed', async ($, on) => {
-  const { did } = repo(on, { ...EXPERIMENT, conflict: true })
+  const { did } = repo(on, { ...SIDE, conflict: true })
   const ui = await open($)
   await ui.key({ key: 'b' })
   await ui.key({ key: 'return' })
@@ -294,10 +294,10 @@ test('a conflict stops the merge before anything is changed', async ($, on) => {
   expect([...did('git switch'), ...did('git merge ')]).toEqual([])
 })
 
-test('an experiment with uncommitted files must be committed first', async ($, on) => {
-  const { did, toasts } = repo(on, { ...EXPERIMENT, status: ' M a.txt\0' })
+test('a branch with uncommitted files must be committed first', async ($, on) => {
+  const { did, toasts } = repo(on, { ...SIDE, status: ' M a.txt\0' })
   const ui = await open($)
-  await hides(ui, /b experiment/)
+  await hides(ui, /b branch/)
   await ui.key({ key: 'b' })
   expect(toasts.join()).toContain('Commit your changes first')
   expect(did('git switch')).toEqual([])
@@ -306,5 +306,5 @@ test('an experiment with uncommitted files must be committed first', async ($, o
 test('in a narrow pane every key and the next step can still be read', async ($, on) => {
   repo(on, { status: ' M a.txt\0' })
   const ui = await open($, 28)
-  for (const text of [/Branch: main/, /Next: c to commit/, /s check/, /c commit/, /u undo commit/, /b experiment/]) await shows(ui, text)
+  for (const text of [/Branch: main/, /Next: c to commit/, /s check/, /c commit/, /u undo commit/, /b branch/]) await shows(ui, text)
 })

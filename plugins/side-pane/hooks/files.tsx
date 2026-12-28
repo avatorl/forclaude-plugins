@@ -66,7 +66,7 @@ const ACTIONS: { key: string; act: GitAct; label: string }[] = [
   { key: 'p', act: 'push', label: 'p push' },
   { key: 'z', act: 'release', label: 'z release' },
   { key: 'u', act: 'undo', label: 'u undo commit' },
-  { key: 'b', act: 'experiment', label: 'b experiment' },
+  { key: 'b', act: 'branch', label: 'b branch' },
 ]
 // Two clicks on the same row this close together (in ms) count as a double click.
 const DOUBLE_CLICK_MS = 500
@@ -334,33 +334,33 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     for (const line of wrapWords(text, width)) status.push({ text: line, color, bold })
   }
   if (info) {
-    // An experiment: a branch other than the main one.
-    const isExperiment = !!info.branch && !!info.mainBranch && !info.isMain
+    // A side branch: any branch other than the main one.
+    const isSide = !!info.branch && !!info.mainBranch && !info.isMain
     if (!info.branch) say('! Branch: none is checked out', 'yellow')
-    else if (isExperiment) say(`◆ Branch: ${info.branch} (experiment, ${info.ownCommits === 0 ? 'no commits yet' : `${plural(info.ownCommits, 'commit')} not in ${info.mainBranch}`})`, '#b1b9f9')
+    else if (isSide) say(`◆ Branch: ${info.branch} (${info.ownCommits === 0 ? 'no commits yet' : `${plural(info.ownCommits, 'commit')} not in ${info.mainBranch}`})`, '#b1b9f9')
     else say(`◆ Branch: ${info.branch}`)
     if (dirty > 0) say(`● Committed: ${plural(dirty, 'file')} not yet`, 'yellow')
     else if (hasCommits) say('✔ Committed: everything', 'green')
     else say('– Committed: nothing yet', LIGHT)
     const newer = `${plural(info.behind, 'newer commit')} on ${info.host}`
     if (!info.hasRemote) say('– Pushed: not connected to GitHub', LIGHT)
-    else if (!info.upstream) say(`↑ Pushed: this branch is not on ${info.host}`, isExperiment ? LIGHT : 'yellow')
+    else if (!info.upstream) say(`↑ Pushed: this branch is not on ${info.host}`, isSide ? LIGHT : 'yellow')
     else if (info.ahead > 0) say(`↑ Pushed: ${plural(info.ahead, 'commit')} not yet${info.behind > 0 ? `, and ${newer}` : ''}`, 'yellow')
     else if (info.behind > 0) say(`↓ Pushed: everything, but ${newer}`, 'yellow')
     else if (unsure) say('? Pushed: it was, when last checked', 'yellow')
     else say(`✔ Pushed: everything, to ${info.host}`, 'green')
     if (unsure) say('? Released: unknown', 'yellow')
     else if (!info.tag) say('– Released: no releases here', LIGHT)
-    else if (info.sinceTag > 0) say(`● Released: ${plural(info.sinceTag, 'commit')} since ${info.tag}`, isExperiment ? LIGHT : 'yellow')
+    else if (info.sinceTag > 0) say(`● Released: ${plural(info.sinceTag, 'commit')} since ${info.tag}`, isSide ? LIGHT : 'yellow')
     else say(`✔ Released: ${info.tag}${dirty > 0 ? ' (before these changes)' : ''}`, 'green')
     // The one thing to do next. While something runs, that is to wait for it.
     const next =
-      (props.gitDoing ?? []).length > 0 && !can('commit') && !can('push') && !can('experiment') ? 'wait until this has finished'
+      (props.gitDoing ?? []).length > 0 && !can('commit') && !can('push') && !can('branch') ? 'wait until this has finished'
       : info.unfinished ? `ask Claude to finish the ${info.unfinished}`
       : !info.branch ? 'ask Claude to switch to a branch'
       : dirty > 0 ? 'c to commit (s to check first)'
       : info.behind > 0 ? `ask Claude to bring in the commits from ${info.host}`
-      : isExperiment ? (info.ownCommits > 0 ? 'b to keep the experiment or set it aside' : 'make a change, or b to go back')
+      : isSide ? (info.ownCommits > 0 ? 'b to keep the branch or set it aside' : 'make a change, or b to go back')
       : can('push') ? 'p to push'
       : unsure ? 'r to check the remote again'
       : can('release') ? 'z to release'
@@ -491,7 +491,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         put({ sel, top, menuSel: Math.max(0, Math.min(menu.items.length - 1, menuSel + step)) })
         // A choice that waits for its second Enter no longer does once the selection moves.
         if (props.gitConfirm) surface.post({ disarm: true })
-      } else if (k.key === 'return') surface.post({ act: 'experiment', choice: menu.items[menuSel]?.id ?? '' })
+      } else if (k.key === 'return') surface.post({ act: 'branch', choice: menu.items[menuSel]?.id ?? '' })
       else if (['q', 'b', 'backspace', 'left', 'escape', 'esc'].includes(k.key)) surface.post({ menuClose: true })
       return
     }

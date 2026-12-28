@@ -599,7 +599,7 @@ const loadGitInfo = async ($: any): Promise<GitInfo> => {
     : secondParent ? 'The last commit joined two branches, so it cannot be undone here. Ask Claude for help.'
     : !commits[0].unpushed ? `Nothing to undo: the last commit is already on ${host}. Ask Claude to reverse it with a new commit.`
     : tagHere ? 'The last commit is marked as a release, so it cannot be undone here.'
-    : mainBranch && !isMain && ownCommits === 0 ? `Nothing to undo: this experiment has no commits of its own, the last one belongs to ${clean(mainBranch)}.`
+    : mainBranch && !isMain && ownCommits === 0 ? `Nothing to undo: this branch has no commits of its own, the last one belongs to ${clean(mainBranch)}.`
     : ''
   return {
     branch: clean(branch), upstream: clean(upstream), hasRemote: remotes !== '', host, ahead, behind, tag: clean(tag), sinceTag: Number(since), commits,
@@ -697,10 +697,10 @@ const undoCommit = ($: any, info: GitInfo): Promise<void> =>
     return `Undone: "${subject}". Its changes are uncommitted again. Your files were not touched.`
   })
 
-// A free name for a new experiment: experiment-2026-12-28, then -2, -3 and so on.
-const experimentName = async ($: any): Promise<string> => {
+// A free name for a new branch: branch-2026-12-28, then -2, -3 and so on.
+const newBranchName = async ($: any): Promise<string> => {
   const now = new Date()
-  const base = `experiment-${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const base = `branch-${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   const ran = await $.process.run([...GIT_READ, 'for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads']).catch(() => undefined)
   const taken = new Set(String(ran?.stdout ?? '').split('\n'))
   let name = base
@@ -708,15 +708,15 @@ const experimentName = async ($: any): Promise<string> => {
   return name
 }
 
-// The choices behind `b`. On the main branch: start an experiment, or go back to one that
-// was set aside. On an experiment: keep it or set it aside.
+// The choices behind `b`. On the main branch: start a branch, or go back to one that
+// was set aside. On a branch: keep it or set it aside.
 const openMenu = async ($: any, info: GitInfo): Promise<void> => {
   const dirty = (gitRows ?? []).length
   const main = info.mainBranch
   if (!info.isMain) {
     gitMenu = {
       branch: info.branch,
-      title: `Experiment ${info.branch}`,
+      title: `Branch ${info.branch}`,
       items: [
         { id: 'keep', label: `Keep it: merge into ${main}`, detail: info.ownCommits > 0 ? `Adds its ${plural(info.ownCommits, 'commit')} to ${main}. Nothing is pushed.` : 'It has no commits yet, so there is nothing to keep.' },
         { id: 'aside', label: `Set it aside: return to ${main}`, detail: `It is not deleted. Press b on ${main} to go back to it.` },
@@ -729,12 +729,12 @@ const openMenu = async ($: any, info: GitInfo): Promise<void> => {
     .run([...GIT_READ, 'for-each-ref', '--sort=-committerdate', `--no-merged=refs/heads/${main}`, '--format=%(refname:lstrip=2)%09%(committerdate:relative)', 'refs/heads'])
     .catch(() => undefined)
   const others = String(ran?.exitCode === 0 ? ran.stdout : '').split('\n').filter(Boolean).slice(0, 8).map(l => l.trim().split('\t'))
-  const name = await experimentName($)
+  const name = await newBranchName($)
   gitMenu = {
     branch: info.branch,
-    title: 'Experiments',
+    title: 'Branches',
     items: [
-      { id: `start:${name}`, label: 'Start a new experiment', detail: `Try something on a separate branch, ${name}. ${main} stays as it is.${dirty > 0 ? ` Your ${plural(dirty, 'uncommitted file')} will come along.` : ''}` },
+      { id: `start:${name}`, label: 'Start a new branch', detail: `Try something on a new branch, ${name}. ${main} stays as it is.${dirty > 0 ? ` Your ${plural(dirty, 'uncommitted file')} will come along.` : ''}` },
       ...others.map(([other = '', when = '']) => ({ id: `go:${other}`, label: `Go back to ${clean(other)}`, detail: `Last commit ${clean(when)}` })),
     ],
   }
@@ -745,17 +745,17 @@ const openMenu = async ($: any, info: GitInfo): Promise<void> => {
 // overwrite a file it ignores.
 const switchTo = ($: any, branch: string) => gitDo($, ['switch', '-q', '--no-guess', '--no-overwrite-ignore', branch])
 
-// Merges the experiment into the main branch.
+// Merges the branch into the main branch.
 // WARNING: this changes the main branch. A trial merge that touches no file comes first,
 // so a conflict is found before anything is changed. If the real merge still fails, it is
-// taken back and the experiment is shown again.
-const keepExperiment = ($: any, info: GitInfo): Promise<void> =>
+// taken back and the branch is shown again.
+const keepBranch = ($: any, info: GitInfo): Promise<void> =>
   gitJob($, `Merging into ${info.mainBranch}…`, async () => {
     const { branch, mainBranch: main } = info
     const trial = await $.process.run([...GIT_READ, 'merge-tree', '--write-tree', '--no-messages', `refs/heads/${main}`, `refs/heads/${branch}`]).catch(() => undefined)
     // 1 means git found a conflict; anything else but 0 means it could not try.
     if (trial?.exitCode === 1)
-      return `Not merged: ${main} and this experiment changed the same places. Nothing was changed. Ask Claude to merge ${main} into ${branch} and sort out the conflicts, then press b again.`
+      return `Not merged: ${main} and this branch changed the same places. Nothing was changed. Ask Claude to merge ${main} into ${branch} and sort out the conflicts, then press b again.`
     if (trial?.exitCode !== 0) return 'Not merged: git could not try the merge first (it needs Git 2.38 or newer). Nothing was changed.'
     const there = await switchTo($, main)
     if (!there.isDone) return `Not merged: git could not switch to ${main}. Nothing was changed.${there.said}`
@@ -769,16 +769,16 @@ const keepExperiment = ($: any, info: GitInfo): Promise<void> =>
     return `Kept: ${plural(info.ownCommits, 'commit')} of ${branch} ${info.ownCommits === 1 ? 'is' : 'are'} now in ${main}.`
   })
 
-// Starts an experiment, sets it aside, or goes back to one.
+// Starts a branch, sets it aside, or goes back to one.
 const changeBranch = ($: any, info: GitInfo, id: string): Promise<void> => {
   const isNew = id.startsWith('start:')
   const to = id === 'aside' ? info.mainBranch : id.slice(id.indexOf(':') + 1)
-  return gitJob($, isNew ? 'Starting the experiment…' : `Switching to ${to}…`, async () => {
+  return gitJob($, isNew ? 'Starting the branch…' : `Switching to ${to}…`, async () => {
     const done = isNew ? await gitDo($, ['switch', '-q', '--no-track', '-c', to]) : await switchTo($, to)
     if (!done.isDone) return `You are still on ${info.branch}: git could not switch to ${to}.${done.said}`
     tellClaude($, `The user switched the repository from ${info.branch} to ${isNew ? 'the new branch ' : ''}${to} with \`b\` in the side pane. Files may differ from what you read before.`)
     return isNew
-      ? `Experiment ${to} started. Commit here as usual. Press b to keep it or set it aside.`
+      ? `Branch ${to} started. Commit here as usual. Press b to keep it or set it aside.`
       : id === 'aside' ? `Back on ${to}. ${info.branch} is set aside, not deleted.` : `Back on ${to}.`
   })
 }
@@ -788,7 +788,7 @@ const changeBranch = ($: any, info: GitInfo, id: string): Promise<void> => {
 const gitBlocks = (): Record<GitAct, string> => {
   const info = gitInfo
   const dirty = (gitRows ?? []).length
-  const forAll = (why: string): Record<GitAct, string> => ({ commit: why, push: why, release: why, check: why, undo: why, experiment: why })
+  const forAll = (why: string): Record<GitAct, string> => ({ commit: why, push: why, release: why, check: why, undo: why, branch: why })
   if (!info) return forAll(gitNotRepo ? 'This folder has no Git history yet. Press i to create a repository here.' : gitNote || 'Git is still being read. Try again in a moment.')
   const Host = info.host === 'GitHub' ? 'GitHub' : 'The remote'
   const busy = helperRunning ? `The ${helperRunning} agent is still working. Try again when it has finished.` : gitWorking ? 'Git is still working. Try again in a moment.' : ''
@@ -804,7 +804,7 @@ const gitBlocks = (): Record<GitAct, string> => {
         : info.ahead === 0 && info.upstream ? 'Nothing to push: all commits are pushed.' : newer),
     release:
       stuck || none || noMain ||
-      (!info.isMain ? `Releases are made only from ${info.mainBranch}, and you are on ${info.branch}. Press b to keep the experiment first.`
+      (!info.isMain ? `Releases are made only from ${info.mainBranch}, and you are on ${info.branch}. Press b to keep the branch first.`
         : dirty > 0 ? 'Commit your changes first (c), then release.'
         : info.hasRemote && gitRemote.failed ? `${Host} could not be reached. Press r to try again before a release.`
         : newer ||
@@ -814,7 +814,7 @@ const gitBlocks = (): Record<GitAct, string> => {
     // An agent that is reading, or a report that is there, can always be looked at.
     check: checkRunning ? '' : dirty === 0 ? 'Nothing to check: everything is committed.' : checkText ? '' : busy,
     undo: stuck || info.undoBlock,
-    experiment: stuck || none || noMain || (!info.isMain && dirty > 0 ? 'Commit your changes first (c), then keep the experiment or set it aside.' : ''),
+    branch: stuck || none || noMain || (!info.isMain && dirty > 0 ? 'Commit your changes first (c), then keep the branch or set it aside.' : ''),
   }
 }
 
@@ -884,14 +884,14 @@ const gitAct = async ($: any, act: GitAct, choice = '', isAgain = false): Promis
     gitMenu = null
     $.ui.toast('The branch changed meanwhile. Press b to see the choices again.')
   } else if (choice === 'keep' && info.ownCommits === 0) {
-    $.ui.toast('This experiment has no commits yet, so there is nothing to keep. Choose "Set it aside" instead.')
+    $.ui.toast('This branch has no commits yet, so there is nothing to keep. Choose "Set it aside" instead.')
   } else if (choice === 'keep') {
     if (isConfirmed($, choice, `Press Enter again to merge ${plural(info.ownCommits, 'commit')} of ${info.branch} into ${info.mainBranch}. Nothing is pushed.`)) {
       gitMenu = null
-      await keepExperiment($, info)
+      await keepBranch($, info)
     }
   } else if (choice.startsWith('go:') && (gitRows ?? []).length > 0) {
-    $.ui.toast('Commit your changes first (c), then go back to the experiment.')
+    $.ui.toast('Commit your changes first (c), then go back to the branch.')
   } else {
     gitMenu = null
     await changeBranch($, info, choice)
@@ -1420,7 +1420,7 @@ export const register: Register = on => {
     const fromList = e.element === 'files' || e.element === 'git'
     const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
     // The Git tab's action keys (c, p, z, s, u, b) and the choices of its `b` list.
-    const act = (['commit', 'push', 'release', 'check', 'undo', 'experiment'] as const).find(a => a === data?.act)
+    const act = (['commit', 'push', 'release', 'check', 'undo', 'branch'] as const).find(a => a === data?.act)
     if (fromList && act) {
       await queueAct($, act, typeof data?.choice === 'string' ? data.choice : undefined, data?.again === true)
       return {}

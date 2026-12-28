@@ -63,7 +63,7 @@ export type GitInfo = {
 }
 
 /** What the Git tab's action keys ask for: c, p, z, s, u and b. */
-export type GitAct = 'commit' | 'push' | 'release' | 'check' | 'undo' | 'experiment'
+export type GitAct = 'commit' | 'push' | 'release' | 'check' | 'undo' | 'branch'
 
 /** The list of choices that `b` opens. */
 export type GitMenu = { title: string; items: { id: string; label: string; detail: string }[] }
