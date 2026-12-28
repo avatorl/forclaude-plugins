@@ -1,119 +1,310 @@
-// Tests for the Git tab when everything is committed: what it shows, and that push needs two presses.
+// Tests for the Git tab: what it shows, which keys it offers, and that anything that is
+// published, undone or merged needs two presses.
 // Run with: claude plugin test plugins/side-pane
 import { expect, mock, test } from 'claude-code/testing'
 
-// Answers git the way a clean repository with one unpushed commit would, and records every command.
-const repo = (on: any, offline = false, tag = '', status = '') => {
+// The repository the fake git below describes. By default: on main, everything committed,
+// one commit not pushed, never released, connected to GitHub.
+const START = {
+  branch: 'main', branches: ['main'], upstream: 'origin/main', behind: 0, ahead: 1, tag: '', status: '',
+  isOffline: false, own: 0, unpushed: 'abc1234', parents: 'aaa111 bbb222', setAside: '', conflict: false, isStaged: false,
+}
+
+// Answers git from that description and records every command. Tests change `git` as they go.
+const repo = (on: any, over: Partial<typeof START> = {}) => {
+  const git = { ...START, ...over }
   const ran: string[] = []
+  const toasts: string[] = []
   mock.clock(on)
   mock.env(on, {})
+  on('ui.toast', (_: any, e: any) => (toasts.push(String(e.text ?? e.message ?? JSON.stringify(e))), { value: undefined }))
   on('process.run', (_: any, e: any) => {
     const line = e.argv.join(' ')
     ran.push(line)
     const out = line.includes('--show-toplevel') ? 'D:/x'
-      : line.includes('symbolic-ref') ? 'main'
-      : line.includes('--symbolic-full-name') ? 'origin/main'
-      : line.includes('--left-right') ? '0\t1'
+      : line.includes('refs/remotes/origin/HEAD') ? 'origin/main'
+      : line.includes('symbolic-ref') ? git.branch
+      : line.includes('--symbolic-full-name') ? git.upstream
+      : line.includes('--no-merged') ? git.setAside
+      : line.includes('for-each-ref') ? git.branches.join('\n')
+      : line.includes('--left-right') ? `${git.behind}\t${git.ahead}`
+      : line.endsWith(' get-url origin') ? 'https://github.com/a/b.git'
       : line.endsWith(' remote') ? 'origin'
-      : line.includes(' describe ') ? tag
-      : line.includes('..HEAD') && line.includes('--count') ? '1'
-      : line.includes(' status ') ? status
+      : line.includes(' describe ') ? git.tag
+      : line.includes('--parents') ? git.parents
+      : line.includes('--not --remotes') ? git.unpushed
+      : line.includes('refs/heads/main..HEAD') ? String(git.own)
+      : line.includes('..HEAD') ? '1'
+      : line.includes(' status ') ? git.status
       : line.includes(' log ') ? 'abc1234\t5 minutes ago\tFix it'
       : ''
     // "No risky setting" is answered with 1, like git does when nothing matches.
-    const exitCode = line.includes('--get-regexp') ? 1 : offline && line.includes(' fetch ') ? 128 : 0
+    const exitCode = line.includes('--get-regexp') ? 1
+      : git.isOffline && line.includes(' fetch ') ? 128
+      : line.includes('merge-tree') && git.conflict ? 1
+      : line.includes('--cached --quiet') && git.isStaged ? 1
+      : 0
     return { value: { exitCode, stdout: out, stderr: '' } }
   })
-  return ran
+  return { git, ran, toasts, did: (start: string) => ran.filter(l => l.startsWith(start)) }
 }
 
-// The Git tab as the terminal draws it.
-const GIT_TAB = { plugin: 'side-pane', component: 'Pane', requestId: 'git', surface: 'terminal', props: { bodyColumns: 60, scroll: { bodyRows: 40, bodyColumns: 60 } } } as any
+// The Git tab as the terminal draws it, in a pane of this width.
+const tab = (cols = 60) => ({ plugin: 'side-pane', component: 'Pane', requestId: 'git', surface: 'terminal', props: { bodyColumns: cols, scroll: { bodyRows: 40, bodyColumns: cols } } }) as any
 
-const shows = async (ui: any, text: RegExp) => expect(await ui.findAll({ text, in: 'git' })).not.toEqual([])
+// Opens the tab. The first draw starts reading git; `r` draws what was read.
+const open = async ($: any, cols?: number) => {
+  const ui: any = await $.ui.mount(tab(cols))
+  await ui.key({ key: 'r' })
+  return ui
+}
+
+const finds = async (ui: any, text: RegExp) => (await ui.findAll({ text, in: 'git' })).length > 0
+const shows = async (ui: any, text: RegExp) => expect([String(text), await finds(ui, text)]).toEqual([String(text), true])
+const hides = async (ui: any, text: RegExp) => expect([String(text), await finds(ui, text)]).toEqual([String(text), false])
+
+// Records the agents that are started, and the notes left for Claude.
+const agents = (on: any) => {
+  const started: any[] = []
+  const notes: string[] = []
+  on('agent.spawn', (_: any, e: any) => (started.push(e), { model: 'sonnet', agentId: `a${started.length}` }))
+  on('session.append', { door: 'note' }, (_: any, e: any, next: any) => (notes.push(e.message.content[0].text), next(e)))
+  return { started, notes, types: () => started.map(e => e.subagent_type ?? e.subagentType) }
+}
 
 test('shows where the work stands, and p pushes only on the second press', async ($, on) => {
-  const ran = repo(on)
-  const ui: any = await $.ui.mount(GIT_TAB)
-  // The first draw starts reading git; drawing again shows what was read.
-  await ui.key({ key: 'r' })
+  const { ran, did } = repo(on)
+  const ui = await open($)
+  await shows(ui, /Branch: main/)
   await shows(ui, /Committed: everything/)
   await shows(ui, /1 commit not yet/)
   await shows(ui, /Next: p to push/)
   await shows(ui, /Fix it/)
   expect(ran.some(l => l.includes(' fetch --tags '))).toBe(true)
   await ui.key({ key: 'p' })
-  expect(ran.filter(l => l === 'git push')).toEqual([])
-  await shows(ui, /Press p again/)
+  expect(did('git push')).toEqual([])
+  await shows(ui, /Press p again to push 1 commit to GitHub/)
   await ui.key({ key: 'p' })
-  expect(ran.filter(l => l === 'git push')).toEqual(['git push'])
+  expect(did('git push')).toEqual(['git push'])
+})
+
+test('a push whose facts changed meanwhile is asked about again', async ($, on) => {
+  const { git, did } = repo(on)
+  const ui = await open($)
+  await ui.key({ key: 'p' })
+  git.ahead = 2
+  await ui.key({ key: 'p' })
+  expect(did('git push')).toEqual([])
+  await shows(ui, /push 2 commits/)
+})
+
+test('explains newer commits on GitHub and does not push over them', async ($, on) => {
+  const { did, toasts } = repo(on, { behind: 3 })
+  const ui = await open($)
+  await shows(ui, /3 newer commits on GitHub/)
+  await shows(ui, /ask Claude to bring in the commits/)
+  await hides(ui, /p push/)
+  await ui.key({ key: 'p' })
+  await ui.key({ key: 'p' })
+  expect(did('git push')).toEqual([])
+  expect(toasts.join()).toContain('Ask Claude to bring them in first')
 })
 
 test('says the release is unknown when the remote cannot be reached', async ($, on) => {
-  repo(on, true)
-  const ui: any = await $.ui.mount(GIT_TAB)
-  await ui.key({ key: 'r' })
+  repo(on, { isOffline: true })
+  const ui = await open($)
   await shows(ui, /Released: unknown/)
   await shows(ui, /Could not reach the remote/)
 })
 
-test('offers no release for a project that was never released', async ($, on) => {
-  repo(on)
-  const ui: any = await $.ui.mount(GIT_TAB)
-  await ui.key({ key: 'r' })
+test('offers no release for a project that was never released, and says why', async ($, on) => {
+  const { toasts } = repo(on)
+  const ui = await open($)
   await shows(ui, /Released: no releases here/)
+  await hides(ui, /z release/)
   await ui.key({ key: 'z' })
-  expect(await ui.findAll({ text: /Press z again/, in: 'git' })).toEqual([])
+  await hides(ui, /Press z again/)
+  expect(toasts.join()).toContain('no releases yet')
 })
 
-test('offers a release when there are commits since the last one', async ($, on) => {
-  repo(on, false, 'v1.0.0')
-  const ui: any = await $.ui.mount(GIT_TAB)
-  await ui.key({ key: 'r' })
+test('z pressed twice starts the releaser agent', async ($, on) => {
+  repo(on, { tag: 'v1.0.0' })
+  const { types } = agents(on)
+  const ui = await open($)
   await shows(ui, /1 commit since v1.0.0/)
   await ui.key({ key: 'z' })
   await shows(ui, /Press z again/)
+  expect(types()).toEqual([])
+  await ui.key({ key: 'z' })
+  expect(types()).toEqual(['side-pane:releaser'])
+})
+
+test('never releases from an experiment', async ($, on) => {
+  const { toasts } = repo(on, { tag: 'v1.0.0', branch: 'try', branches: ['main', 'try'], upstream: '', own: 1 })
+  const { types } = agents(on)
+  const ui = await open($)
+  await hides(ui, /z release/)
+  await ui.key({ key: 'z' })
+  await ui.key({ key: 'z' })
+  expect(types()).toEqual([])
+  expect(toasts.join()).toContain('Releases are made only from main')
 })
 
 test('after the folder changes, a waiting push is dropped', async ($, on) => {
-  const ran = repo(on)
+  const { did } = repo(on)
   let folder = 'D:\\x'
   on('session.cwd', () => ({ value: folder }))
-  const ui: any = await $.ui.mount(GIT_TAB)
-  await ui.key({ key: 'r' })
+  const ui = await open($)
   await ui.key({ key: 'p' })
   await shows(ui, /Press p again/)
   folder = 'D:\\y'
   await ui.key({ key: 'p' })
-  expect(ran.filter(l => l === 'git push')).toEqual([])
+  expect(did('git push')).toEqual([])
 })
 
-test('c tells Claude that the person started the commit', async ($, on) => {
-  repo(on, false, '', ' M a.txt\0')
-  const notes: string[] = []
-  const spawned: string[] = []
-  on('ui.toast', () => ({ value: undefined }))
-  on('agent.spawn', (_: any, e: any) => (spawned.push(e.subagent_type ?? e.subagentType), { model: 'haiku', agentId: 'a1' }))
-  on('session.append', { door: 'note' }, ($: any, e: any, next: any) => {
-    notes.push(e.message.content[0].text)
-    return next(e)
-  })
-  const ui: any = await $.ui.mount(GIT_TAB)
-  await ui.key({ key: 'r' })
+test('c starts the committer and tells Claude that the person did it', async ($, on) => {
+  repo(on, { status: ' M a.txt\0' })
+  const { types, notes } = agents(on)
+  const ui = await open($)
   await ui.key({ key: 'c' })
-  expect(spawned).toEqual(['side-pane:committer'])
+  expect(types()).toEqual(['side-pane:committer'])
   expect(notes.join()).toContain('pressed `c` in the side pane')
+  await shows(ui, /An agent is committing/)
 })
 
-test('z pressed twice starts the releaser agent', async ($, on) => {
-  repo(on, false, 'v1.0.0')
-  const agents: string[] = []
-  on('ui.toast', () => ({ value: undefined }))
-  on('agent.spawn', (_: any, e: any) => (agents.push(e.subagent_type ?? e.subagentType), { model: 'sonnet', agentId: 'r1' }))
-  const ui: any = await $.ui.mount(GIT_TAB)
-  await ui.key({ key: 'r' })
-  await ui.key({ key: 'z' })
-  expect(agents).toEqual([])
-  await ui.key({ key: 'z' })
-  expect(agents).toEqual(['side-pane:releaser'])
+test('c with nothing to commit starts nothing and says why', async ($, on) => {
+  const { toasts } = repo(on)
+  const { types } = agents(on)
+  const ui = await open($)
+  await ui.key({ key: 'c' })
+  expect(types()).toEqual([])
+  expect(toasts.join()).toContain('Nothing to commit')
+})
+
+test('s has the reviewer check the changes, without files that look like secrets', async ($, on) => {
+  const { ran } = repo(on, { status: ' M a.txt\0?? my-password.txt\0' })
+  const { started, types } = agents(on)
+  const ui = await open($)
+  await ui.key({ key: 's' })
+  expect(types()).toEqual(['side-pane:reviewer'])
+  expect(started[0].prompt).toContain('a.txt')
+  expect(started[0].prompt).not.toContain('my-password')
+  expect(ran.some(l => l.includes(' diff HEAD ') && l.includes('*password*'))).toBe(true)
+  await shows(ui, /reviewer agent is reading/)
+  // Back on the list, the check goes on and does not hold up a commit.
+  await ui.key({ key: 'q' })
+  await shows(ui, /An agent is checking the changes/)
+  await ui.key({ key: 'c' })
+  expect(types()).toEqual(['side-pane:reviewer', 'side-pane:committer'])
+})
+
+test('u undoes the last commit only on the second press, and touches no files', async ($, on) => {
+  const { did } = repo(on)
+  const ui = await open($)
+  await shows(ui, /u undo commit/)
+  await ui.key({ key: 'u' })
+  await shows(ui, /Press u again to undo the commit "Fix it"/)
+  expect(did('git reset')).toEqual([])
+  await ui.key({ key: 'u' })
+  expect(did('git reset')).toEqual(['git reset -q --mixed bbb222'])
+})
+
+test('u keeps what was staged', async ($, on) => {
+  const { did } = repo(on, { isStaged: true, status: 'M  a.txt\0' })
+  const ui = await open($)
+  await ui.key({ key: 'u' })
+  await ui.key({ key: 'u' })
+  expect(did('git reset')).toEqual(['git reset -q --soft bbb222'])
+})
+
+// Each of these commits must stay: [what is special about it, the repository, the reason shown].
+const KEPT: [string, Partial<typeof START>, string][] = [
+  ['pushed', { unpushed: '', ahead: 0 }, 'already on GitHub'],
+  ['first', { parents: 'aaa111' }, 'very first commit'],
+  ['merge', { parents: 'aaa111 bbb222 ccc333' }, 'joined two branches'],
+]
+for (const [name, over, why] of KEPT)
+  test(`u refuses to undo a ${name} commit`, async ($, on) => {
+    const { did, toasts } = repo(on, over)
+    const ui = await open($)
+    await hides(ui, /u undo commit/)
+    await ui.key({ key: 'u' })
+    await ui.key({ key: 'u' })
+    expect(did('git reset')).toEqual([])
+    expect(toasts.join()).toContain(why)
+  })
+
+test('b starts an experiment, and q leaves without doing anything', async ($, on) => {
+  const { did } = repo(on)
+  const ui = await open($)
+  await ui.key({ key: 'b' })
+  await shows(ui, /> Start a new experiment/)
+  await ui.key({ key: 'q' })
+  await hides(ui, /Start a new experiment/)
+  expect(did('git switch')).toEqual([])
+  await ui.key({ key: 'b' })
+  await ui.key({ key: 'return' })
+  expect(did('git switch').length).toBe(1)
+  expect(did('git switch')[0]).toMatch(/^git switch -q --no-track -c experiment-\d{4}-\d\d-\d\d$/)
+})
+
+test('b goes back to an experiment that was set aside, but not with uncommitted files', async ($, on) => {
+  const { git, did, toasts } = repo(on, { branches: ['main', 'try'], setAside: 'try\t2 days ago', status: ' M a.txt\0' })
+  const ui = await open($)
+  await ui.key({ key: 'b' })
+  await ui.key({ key: 'down' })
+  await shows(ui, /> Go back to try/)
+  await ui.key({ key: 'return' })
+  expect(did('git switch')).toEqual([])
+  expect(toasts.join()).toContain('Commit your changes first')
+  git.status = ''
+  await ui.key({ key: 'return' })
+  expect(did('git switch')).toEqual(['git switch -q --no-guess --no-overwrite-ignore try'])
+})
+
+const EXPERIMENT = { branch: 'try', branches: ['main', 'try'], upstream: '', own: 2 }
+
+test('an experiment is merged only on the second Enter', async ($, on) => {
+  const { did } = repo(on, EXPERIMENT)
+  const ui = await open($)
+  await shows(ui, /experiment, 2 commits not in main/)
+  await shows(ui, /Next: b to keep/)
+  await ui.key({ key: 'b' })
+  await ui.key({ key: 'return' })
+  await shows(ui, /Press Enter again to merge 2 commits/)
+  // Moving away takes the question back.
+  await ui.key({ key: 'down' })
+  await hides(ui, /Press Enter again/)
+  await ui.key({ key: 'up' })
+  await ui.key({ key: 'return' })
+  expect(did('git merge')).toEqual([])
+  await ui.key({ key: 'return' })
+  expect(did('git switch')).toEqual(['git switch -q --no-guess --no-overwrite-ignore main'])
+  expect(did('git merge')).toEqual(['git merge -q --no-overwrite-ignore -m Merge try into main refs/heads/try'])
+  expect(did('git push')).toEqual([])
+})
+
+test('a conflict stops the merge before anything is changed', async ($, on) => {
+  const { did } = repo(on, { ...EXPERIMENT, conflict: true })
+  const ui = await open($)
+  await ui.key({ key: 'b' })
+  await ui.key({ key: 'return' })
+  await ui.key({ key: 'return' })
+  await shows(ui, /Not merged/)
+  expect([...did('git switch'), ...did('git merge ')]).toEqual([])
+})
+
+test('an experiment with uncommitted files must be committed first', async ($, on) => {
+  const { did, toasts } = repo(on, { ...EXPERIMENT, status: ' M a.txt\0' })
+  const ui = await open($)
+  await hides(ui, /b experiment/)
+  await ui.key({ key: 'b' })
+  expect(toasts.join()).toContain('Commit your changes first')
+  expect(did('git switch')).toEqual([])
+})
+
+test('in a narrow pane every key and the next step can still be read', async ($, on) => {
+  repo(on, { status: ' M a.txt\0' })
+  const ui = await open($, 28)
+  for (const text of [/Branch: main/, /Next: c to commit/, /s check/, /c commit/, /u undo commit/, /b experiment/]) await shows(ui, text)
 })

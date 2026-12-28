@@ -102,7 +102,7 @@ Nothing leaves your computer. The plugin has no network access and sends no tele
 It opens when a session starts and updates as Claude works, with four tabs:
 
 - **Files**: the files Claude has written or edited (with the lines added and removed), and an Explorer view of the session folder, switched with buttons. Press Enter to open one.
-- **Git**: whether your work is committed, pushed and released, and the changed files or newest commits, with keys to commit (`c`), push (`p`), release (`z`) or summarise (`s`). `c` and `z` run two agents that come with the plugin ([details](plugins/side-pane/README.md#the-agents-behind-c-and-z)).
+- **Git**: whether your work is committed, pushed and released, and the changed files or newest commits, with one key for each step: check the changes with AI (`s`), commit (`c`), push (`p`), release (`z`), undo the last commit (`u`), or try something on a separate branch (`b`). `s`, `c` and `z` run agents that come with the plugin ([details](plugins/side-pane/README.md#the-agents-behind-s-c-and-z)).
 - **Agents**: every subagent Claude launched, whether it's still running, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, made the guard ask you first, or were approved automatically because you didn't answer, as logged by [guard-and-audit](#guard-and-audit). The pane opens here by itself after an automatic approval. Click a checkbox, or press `d`, `f`, `a` or `u`, to choose which of those you see.
 

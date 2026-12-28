@@ -5,11 +5,11 @@
 It opens by itself when a session starts (you can [turn that off](#opening-and-closing-it)), and you can open or close it at any time with `/side-pane` or by asking Claude. It also opens when a question from the [guard](../guard-and-audit) was approved automatically because nobody answered. Once open, it updates as Claude works. It has four tabs:
 
 - **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed.
-- **Git**: what `git status` reports, with keys to commit (`c`) or summarise (`s`) the changes. A status block on top says whether your work is committed, pushed and released and which key is next: commit (`c`), push (`p`) or release a new version (`z`).
+- **Git**: made for people who work alone and are new to Git. It says which branch you are on, whether your work is committed (saved as a version on your PC), pushed (copied to GitHub) and released, and which key to press next. An AI agent can check your changes for problems (`s`), commit them (`c`) or make a release (`z`). You can also push (`p`), undo the last commit (`u`) and try an idea on a separate branch (`b`).
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
 
-The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for: the Git tab's question to your repository's remote, the commits you push with `p`, the release you ask for with `z` (made by the `releaser` agent on your session's own model service), and what you send with the Git tab's `s` (summary) or `c` (commit) keys, which use your session's own model service. The summary leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
+The plugin has no network access of its own and sends no telemetry. The only data that leaves your computer is what you ask for: the Git tab's question to your repository's remote, the commits you push with `p`, the release you ask for with `z` (made by the `releaser` agent on your session's own model service), and what the agents behind the Git tab's `s` (check) and `c` (commit) keys read, which goes to your session's own model service. The check leaves out files whose names look like secrets (key files, password and token files, environment files), but a secret inside an ordinary file is sent with the rest of the changes.
 
 ## What you need
 
@@ -86,21 +86,36 @@ Only changes made through Claude's Write, Edit and NotebookEdit tools are tracke
 
 ### Git
 
-The top of the tab has three lines, **Committed**, **Pushed** and **Released** (the newest tag counts as the last release), and **Next:** with the key to press. Below them are the changed files, or the newest commits when nothing is left to commit.
+The top of the tab says which **Branch** you are on, what is **Committed**, **Pushed** and **Released** (the newest tag counts as the last release), and what to do **Next**. Below that are the changed files, or the newest commits when nothing is left to commit.
+
+| Key | What it does | When it is offered |
+|---|---|---|
+| `s` check | An agent explains the changes and looks for problems. It changes nothing. | something is not committed |
+| `c` commit | An agent commits the changes. | something is not committed |
+| `p` push | Sends the commits to the remote, never forced. | there is something to push |
+| `z` release | An agent releases a new version, including the push. | on the main branch, everything committed, and new commits since the last release |
+| `u` undo commit | Takes back the last commit. Your files stay as they are. | the last commit is not pushed |
+| `b` experiment | Starts a separate branch, or keeps or sets aside the one you are on. | there is at least one commit |
+
+The bottom of the tab lists only the keys that work now. Pressing another one tells you why it does not. `p`, `z`, `u` and a merge say exactly what will happen and need a second press within 15 seconds. If the facts change in between, such as a new commit, you are asked again.
 
 - To get these right, the tab runs `git fetch --tags` when it first opens and on `r`, never on a timer. It opens no sign-in window, runs no hooks, and skips a repository whose own settings name a program to run. If the remote cannot be reached, it says "unknown" instead of guessing.
-- `c` runs the plugin's `committer` agent, which commits the changes. Claude gets a note that you started it, which it reads with your next request or its current work.
-- `p` pushes (never forced), when there is something to push.
-- `z` runs the plugin's `releaser` agent, which releases a new version. Press `c` first; there is no need to press `p` since releasing pushes too. It cannot ask you questions: if something is unclear or a test fails it stops, and its report shows on the tab. It needs everything committed, and is offered only when the project already has a release tag with newer commits: make a project's first release yourself, or ask Claude in the chat. Claude gets a note that you started it. While it runs, `c` and `p` wait.
-- Push and release need a second press within 15 seconds.
+- `s` runs the plugin's `reviewer` agent. The result, "OK to commit" or "look at this first", shows on the tab, and `s` opens the full report (`r` in the report checks again). It is only advice: `c` works while a check runs and whatever it says. Files whose names look like secrets are left out. A very long diff is cut, and the agent then reads the files themselves.
+- `c` runs the plugin's `committer` agent, which commits the changes. Its report shows on the tab, also when it decided not to commit.
+- `u` does not undo a commit that is pushed, marked as a release, a merge, or the very first one. Ask Claude about those.
+- `b` on the main branch opens a list: start an experiment (named by date, such as `experiment-2026-12-28`; uncommitted files come along) or go back to an earlier one. On an experiment you can **keep it**, which merges it into the main branch, or **set it aside**, which returns to the main branch and deletes nothing. A merge is first tried without touching any file (this needs Git 2.38 or newer), so when both branches changed the same places, nothing is changed and the tab says so. Any branch other than the main one counts as an experiment. In the list, up and down select, Enter chooses and `q` goes back.
+- If the remote has commits that are not on this PC, for example after an edit on the GitHub website, the tab says so. Ask Claude to bring them in; until then `p` and `z` are not offered.
+- Claude gets a note about what you started with `s`, `c`, `z`, `u` or `b`, which it reads with your next request or its current work.
+- `z` runs the plugin's `releaser` agent, which releases a new version. There is no need to press `p` first, since releasing pushes too. It cannot ask you questions: if something is unclear or a test fails it stops, and its report shows on the tab. It is offered only when the project already has a release tag: make a project's first release yourself, or ask Claude in the chat. While it runs, `c`, `p`, `u` and `b` wait.
 - The tab is read again when you switch to it and after Claude runs a `git` or `gh` command. After `/cd`, the pane follows the new folder within 5 seconds.
 
-#### The agents behind `c` and `z`
+#### The agents behind `s`, `c` and `z`
 
-Both are installed with the plugin. Each file holds the agent's model and instructions. You can also ask for them in the chat, as `side-pane:committer` and `side-pane:releaser`.
+They are installed with the plugin. Each file holds the agent's model and instructions. You can also ask for them in the chat, as `side-pane:reviewer`, `side-pane:committer` and `side-pane:releaser`.
 
 | Agent | Model | What it does |
 |---|---|---|
+| [`reviewer`](agents/reviewer.md) | sonnet | Explains the uncommitted changes in plain words and lists likely mistakes, secrets and leftovers. It has only reading tools, so it cannot change anything. |
 | [`committer`](agents/committer.md) | haiku | Commits in the style of the project's history, leaving out secrets and build output. Commits only what you staged, if you staged something. Never pushes or rewrites history. |
 | [`releaser`](agents/releaser.md) | sonnet | Picks the version, runs the tests, tags and publishes, following the project's instructions. Stops if the project does not do releases, something is unclear or a check fails. Never force-pushes or moves a tag. |
 
@@ -114,14 +129,14 @@ Each subagent launched through the Agent tool is listed with its type, descripti
 
 | File | What it does |
 |---|---|
-| `agents/committer.md`, `agents/releaser.md` | The agents that `c` and `z` run. |
+| `agents/reviewer.md`, `agents/committer.md`, `agents/releaser.md` | The agents that `s`, `c` and `z` run. |
 | `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill call, the timer, and the data behind each tab |
 | `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse) |
 | `hooks/files.tsx` | The Explorer, Changes and Git lists, and the file and diff viewer (a client module) |
 | `skills/side-pane/SKILL.md` | Lets Claude open or close the pane when you ask |
 | `types/index.d.ts` | Types for the saved Changes and Agents lists |
 
-Text that comes from outside the plugin (file paths, file contents, diffs, summaries, agent descriptions, audit log lines) has control characters replaced with spaces before it is drawn, so it cannot send terminal escape sequences.
+Text that comes from outside the plugin (file paths, file contents, diffs, agent reports, agent descriptions, audit log lines) has control characters replaced with spaces before it is drawn, so it cannot send terminal escape sequences.
 
 ## License
 

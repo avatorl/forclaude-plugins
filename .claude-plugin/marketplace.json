@@ -26,7 +26,7 @@
     {
       "name": "side-pane",
       "source": "./plugins/side-pane",
-      "description": "A live side pane with four tabs: Files (an Explorer of the session folder, and the files Claude edited), Git (what is committed, pushed and released, with commit, push, release and summary keys), Agents (subagents and their run time) and Audit (failed and blocked tool calls)."
+      "description": "A live side pane with four tabs: Files (an Explorer of the session folder, and the files Claude edited), Git (what is committed, pushed and released, with keys to check, commit, push, release, undo a commit and try experiments), Agents (subagents and their run time) and Audit (failed and blocked tool calls)."
     },
     {
       "name": "status-line",

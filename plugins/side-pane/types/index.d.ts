@@ -46,7 +46,27 @@ export type GitInfo = {
   tag: string
   sinceTag: number
   commits: { hash: string; when: string; subject: string; unpushed: boolean }[]
+  /** What to call the remote in messages: `GitHub`, or `the remote` for any other. */
+  host: string
+  /** The main branch on this PC (`main`, `master`...); empty when it is not clear which. */
+  mainBranch: string
+  isMain: boolean
+  /** Commits on this branch that the main branch does not have (0 on the main branch). */
+  ownCommits: number
+  /** Full ids of the last commit and the one before it; empty when there is none. */
+  head: string
+  parent: string
+  /** Why the last commit cannot be undone, in plain words; empty when it can. */
+  undoBlock: string
+  /** A merge, rebase, cherry-pick or revert that was started and not finished; else empty. */
+  unfinished: string
 }
+
+/** What the Git tab's action keys ask for: c, p, z, s, u and b. */
+export type GitAct = 'commit' | 'push' | 'release' | 'check' | 'undo' | 'experiment'
+
+/** The list of choices that `b` opens. */
+export type GitMenu = { title: string; items: { id: string; label: string; detail: string }[] }
 
 declare module 'claude-code' {
   interface PluginState {
