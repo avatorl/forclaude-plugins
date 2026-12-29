@@ -37,7 +37,7 @@ NOTE_MAX_AGE = 900  # seconds after which a pending note no longer counts and is
 _MONTH_DIR = re.compile(r"\d{4}-\d{2}")
 
 # Whole matches are replaced by [REDACTED]: private key blocks, then AWS, GitHub, Anthropic/OpenAI, Slack, Google,
-# GitLab, npm and Stripe keys, then JWT login tokens (three dot-separated base64 parts starting with eyJ).
+# GitLab, npm and Stripe keys, then JWT login tokens (three dot-separated base64 parts starting with eyJ), then PuTTY keys.
 _REDACT = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)", re.S),
     re.compile(r"\bA(?:KI|SI)A[0-9A-Z]{16}\b"),
@@ -47,6 +47,7 @@ _REDACT = [
     re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}|\bnpm_[A-Za-z0-9]{36}\b|\b[rs]k_live_[A-Za-z0-9]{20,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"\bPuTTY-User-Key-File-\d+: ?\S.*?(?:\bPrivate-(?:MAC|Hash): *\w+|$)", re.S),
 ]
 _REDACT_VALUE = [  # keep the key, hide the value
     re.compile(r"(?i)((?:password|passwd|pwd|secret(?:[_-]?access)?(?:[_-]?key)?|token|api[_-]?key|accountkey|client[_-]?secret)[\"']?\s*[:=]\s*[\"']?)"

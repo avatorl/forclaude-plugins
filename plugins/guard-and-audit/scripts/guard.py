@@ -51,7 +51,9 @@
 #  Settings auto_approve_asks (on by default), auto_approve_after_seconds (60) and auto_approve_never (the kinds of
 #  question that always wait for you; ASK_KINDS below lists all kinds). When a question may be approved, this script
 #  leaves a pending note (see hooklib.py); auto_approve.py does the waiting and approving, and logs it as AUTO.
-#  A question can have several reasons. All of them are shown and logged, and one that must wait makes the question wait.
+#  A question can have several reasons. All of them are logged, and one that must wait makes the question wait.
+#  Every question says what it found, in which file and part of the command, which rule and which entry of the config that
+#  comes from, and whether it is approved automatically (see question()).
 #
 #  HOW IT IS WIRED (technical)
 #  Registered by the plugin's hooks/hooks.json under PreToolUse for the tools Bash, PowerShell, Read, Edit, Write,
@@ -195,6 +197,43 @@ ASK_KINDS = [("settings_unclear", "can't tell whether it changes them"),
              ("config_problem", "guard.config.json")]
 # Old key names: using one is an error (asks about every call) so a renamed rule can't silently stop working.
 RENAMED_KEYS = {"extra_secret_file_names": "secret_file_names", "extra_secret_folders": "secret_folders"}
+
+
+class Kind(str):
+    """A kind of self-protected place ("settings_change"...), together with the paths it was found for. It compares like the
+    plain text, so sets of kinds work as usual."""
+    def __new__(cls, kind, places=()):
+        self = super().__new__(cls, kind)
+        self.places = tuple(places)
+        return self
+
+
+class Reason(str):
+    """Why the guard asks or blocks, as text, together with what a question shows about it: places = the paths it is about,
+    part = the part of the command that set it off."""
+    def __new__(cls, text, places=(), part=None):
+        self = super().__new__(cls, text)
+        self.places, self.part = tuple(places), part
+        return self
+
+
+def joined(*groups):
+    """Several sets of kinds as one. A kind that is in more than one of them keeps all its places."""
+    places = {}
+    for group in groups:
+        for kind in group:
+            places.setdefault(str(kind), []).extend(getattr(kind, "places", ()))
+    return {Kind(kind, dict.fromkeys(found)) for kind, found in places.items()}
+
+
+def merged(results):
+    """A list of (decision, reason) with every finding only once: all its places, and the first part that set it off."""
+    out = {}
+    for decision, why in results:
+        old = out.get((decision, str(why)))
+        places = (*getattr(old, "places", ()), *getattr(why, "places", ()))
+        out[decision, str(why)] = Reason(why, dict.fromkeys(places), getattr(old, "part", None) or getattr(why, "part", None))
+    return [(decision, why) for (decision, _), why in out.items()]
 
 
 def config_path(p):
@@ -458,16 +497,16 @@ def secret_check(path, unknown_cert="ask"):
     if not path:
         return None
     if path_matches(path, SECRET_DIRS):
-        return "deny", f"credentials folder ({path})"
+        return "deny", Reason(f"credentials folder ({path})", (path,))
     name = path.rsplit("/", 1)[-1].lower()
     if name_matches(name, SECRET_NAMES) and not name_matches(name, SECRET_EXCEPTIONS):
-        return "deny", f"secrets file ({name})"
+        return "deny", Reason(f"secrets file ({name})", (path,))
     if name_matches(name, KEY_NAMES):
         pk = holds_private_key(path)
         if pk:
-            return "deny", f"private key file ({name})"
+            return "deny", Reason(f"private key file ({name})", (path,))
         if pk is None and unknown_cert:
-            return unknown_cert, f"key/certificate file {name} could not be checked for a private key"
+            return unknown_cert, Reason("key/certificate file that could not be checked for a private key", (path,))
     return None
 
 
@@ -501,14 +540,19 @@ CFG_PATHS = [("exact", GUARD_DIR), ("exact", canon(USER_CONFIG_DIR))] + path_rul
 CFG_NAMES = [p.lower() for p in CONFIG["self_protected_file_names"]]
 # Text fallback for spellings the path resolver can't see (e.g. inside a variable-built path). / and \ are the same.
 # Whole names only: claude-hooks is not found in claude-hooks-notes.md.
-_CFG_WORDS = [(r"(?<![\w-])" if w[0].isalnum() else "") + r"[/\\]+".join(re.escape(part) for part in re.split(r"[/\\]+", w.lower()))
-              + r"(?![\w-])" for w in CONFIG["self_protected_text"]]
+def text_rule(entry):
+    """The search pattern for one "self_protected_text" entry."""
+    parts = [re.escape(part) for part in re.split(r"[/\\]+", entry.lower())]
+    return (r"(?<![\w-])" if entry[0].isalnum() else "") + r"[/\\]+".join(parts) + r"(?![\w-])"
+
+
+_CFG_WORDS = [text_rule(w) for w in CONFIG["self_protected_text"]]
 CFG_TEXT = re.compile("|".join(_CFG_WORDS)) if _CFG_WORDS else None
 # A protected place that belongs to git: .git, .gitconfig, or a folder called git-hooks, githooks and the like.
 _GIT_PLACE = re.compile(r"(?:^|/)\.?git(?:[-_.]?(?:hooks|config))?(?:/|$)")
 
 SETTINGS, UNCLEAR, INSTRUCTIONS, GIT = "settings_change", "settings_unclear", "instruction_file", "git_settings"
-WHAT = {SETTINGS: "Claude settings or hook scripts", INSTRUCTIONS: "an instruction file for Claude (such as CLAUDE.md or SKILL.md)",
+WHAT = {SETTINGS: "Claude settings or hook scripts", INSTRUCTIONS: "an instruction file for Claude",
         GIT: "git hooks or git settings"}
 COMMAND_REASON = {SETTINGS: f"command changes {WHAT[SETTINGS]}",
                   UNCLEAR: f"command uses {WHAT[SETTINGS]}, and the guard can't tell whether it changes them",
@@ -529,24 +573,24 @@ def no_config(path):
 
 
 def config_kind(path):
-    """What a resolved path is, if it is self-protected: SETTINGS, INSTRUCTIONS or GIT, else None."""
+    """What a resolved path is, if it is self-protected: SETTINGS, INSTRUCTIONS or GIT (as a Kind), else None."""
     if not path or no_config(path):
         return None
     folder, _, name = path.rpartition("/")
     if path_matches(path, CFG_PATHS):
         # Everything protected in ~/.claude and the guard's own folders is Claude's config, a repository in there too.
         claude = any(inside(path, r) for r in (GUARD_DIR, CLAUDE_DIR, CLAUDE_DIR + ".json"))
-        return GIT if _GIT_PLACE.search(path) and not claude else SETTINGS
+        return Kind(GIT if _GIT_PLACE.search(path) and not claude else SETTINGS, (path,))
     if name_matches(name, CFG_NAMES):
-        return SETTINGS if folder == CLAUDE_DIR else INSTRUCTIONS
+        return Kind(SETTINGS if folder == CLAUDE_DIR else INSTRUCTIONS, (path,))
     return None
 
 
 def text_kinds(text):
     """The same question for text that isn't a clear path: which protected places it names ("self_protected_text")."""
     hits = {m.group().replace("\\", "/") for m in CFG_TEXT.finditer(text.lower())} if CFG_TEXT else set()
-    return {GIT if _GIT_PLACE.search(h) or "git-hooks" in h else INSTRUCTIONS if h.endswith("claude.md") else SETTINGS
-            for h in hits}
+    return joined(*({Kind(GIT if _GIT_PLACE.search(h) or "git-hooks" in h else
+                          INSTRUCTIONS if h.endswith("claude.md") else SETTINGS, (h,))} for h in sorted(hits)))
 
 
 # ---- What the programs do ------------------------------------------------------------------------------------------
@@ -716,12 +760,16 @@ def file_kinds(word, here, names):
 def places_in(text, here):
     """The self-protected places among all the paths in a text. A path that is none of them by its location still counts if
     it contains one of the "self_protected_text" entries."""
-    found = set()
+    found = []
     for piece in path_candidates(text):
         path = resolve(piece, here)
         kind = config_kind(path)
-        found |= {kind} if kind else set() if path and no_config(path) else text_kinds(path or piece)
-    return found
+        if kind:
+            found.append({kind})
+        elif not (path and no_config(path)):
+            named = text_kinds(path or piece)
+            found.append({Kind(k, (path,)) for k in named} if path else named)
+    return joined(*found) if found else set()
 
 
 def mentioned_kinds(text, here, names):
@@ -779,7 +827,7 @@ def command_kinds(prog, args, here, names, code):
     """What one command does to self-protected places: a set of kinds, empty if it changes none.
     code: program text that the command gets from a heredoc, else None."""
     def kinds(words_):
-        return set().union(*(file_kinds(w, here, names) for w in words_ if "<<text" not in w))
+        return joined(*(file_kinds(w, here, names) for w in words_ if "<<text" not in w))
 
     at = {config_kind(here)} - {None}                          # the command runs inside a protected folder
     if prog == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args):
@@ -930,9 +978,9 @@ class Code:
                 found |= f
                 pieces.append(t)
         path = "/".join(q for q in pieces if q)
-        for text in {path, *pieces}:
+        for text in dict.fromkeys([path, *pieces]):
             if text and len(text) < 500 and "\n" not in text:
-                found |= mentioned_kinds(text, self.here, self.names)
+                found = joined(found, mentioned_kinds(text, self.here, self.names))
         return found, path
 
 
@@ -946,7 +994,7 @@ def code_kinds(text, given, here, names):
     code, found = Code(text, given, here, names), set()
     try:
         for target in dict.fromkeys(write_targets(text)):
-            found |= code.places(target)[0]
+            found = joined(found, code.places(target)[0])
     except TimeoutError:
         return touched
     if "?" in found or _CODE_RUNS.search(text):
@@ -956,7 +1004,7 @@ def code_kinds(text, given, here, names):
 
 def unclear(kinds):
     """The kinds for a program the guard can't judge: it may only read."""
-    return {UNCLEAR if k == SETTINGS else k for k in kinds}
+    return {Kind(UNCLEAR, getattr(k, "places", ())) if k == SETTINGS else k for k in kinds}
 
 
 def settings_use(seg, here, names, code=None, piped=()):
@@ -981,7 +1029,7 @@ def settings_use(seg, here, names, code=None, piped=()):
     # Commands inside $( ... ) count as well. Those between quotes are not seen as separate words, so look for them here.
     for part in [seg] + [n for n in _NESTED.findall(seg) if n and not n.startswith("$")]:
         for prog, args in commands_in(part, names):
-            found |= command_kinds(prog, args, here, names, code)
+            found = joined(found, command_kinds(prog, args, here, names, code))
     return found
 
 
@@ -1208,7 +1256,7 @@ def delete_check(target, cwd, cwd_known):
     if path == cwd or not (inside(path, cwd) or inside(path, TEMP_ROOT)) or path == TEMP_ROOT:
         return "deny", f"recursive delete outside the project: '{target}' ({path})"
     if inside(path, TEMP_ROOT) and not inside(path, CLAUDE_TEMP) and not inside(path, cwd):
-        return "ask", f"recursive delete in the shared temp folder: '{target}'"
+        return "ask", Reason(f"recursive delete in the shared temp folder: '{target}'", (path,))
     return None
 
 
@@ -1230,8 +1278,10 @@ def delete_results(seg, cwd, here, known, by_name, names):
         if path is None and start.endswith(("/", "\\")) and ".." not in x and inside(resolve(start, here) or "", CLAUDE_TEMP + "/s"):
             continue                                           # some folder inside Claude's own temp area
         r = delete_check(path or x, cwd, known)
-        if r:
-            results.append(("ask", r[1]))
+        if r and r[0] == "deny":
+            results.append(("ask", Reason(f"recursive delete outside the project: '{x}'", (path,) if path else ())))
+        elif r:
+            results.append(r)
     return results
 
 
@@ -1312,6 +1362,7 @@ SECRET_STRONG = [
     ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
     ("Stripe live key", re.compile(r"\b[rs]k_live_[A-Za-z0-9]{20,}")),
     ("Azure storage key", re.compile(r"AccountKey=[A-Za-z0-9+/=]{40,}")),
+    ("PuTTY private key", re.compile(r"\bPuTTY-User-Key-File-\d+: ?\S")),
 ]
 MAX_UNTRACKED, MAX_FILE, MAX_DIFF = 200, 1_000_000, 5_000_000
 # The hook is stopped after 10 seconds, which blocks the tool call. These two limits keep the total below that.
@@ -1479,7 +1530,8 @@ def commit_scan(cmd, cwd, powershell):
     if found:
         return "deny", "commit contains secrets: " + "; ".join(sorted(found)[:8])
     if problems:
-        return "ask", "secret scan of this commit is incomplete: " + "; ".join(problems[:4])
+        return "ask", Reason("secret scan of this commit is incomplete: " + "; ".join(problems[:4]),
+                             [repo for repo, _, _ in seen if repo])
     return None
 
 
@@ -1536,7 +1588,7 @@ def check_command(cmd, cwd, powershell):
         results.append(("deny", f"command mentions the private folder {name}"))
     results += [("deny", why) for rx, why in DANGEROUS if re.search(rx, low)]
     results += check_shell(cmd, cwd, powershell)
-    results = list(dict.fromkeys(results))                   # the same finding only once
+    results = merged(results)
     if ("ask", COMMAND_REASON[SETTINGS]) in results:         # a certain change says more than "can't tell"
         results = [r for r in results if r != ("ask", COMMAND_REASON[UNCLEAR])]
     return results
@@ -1550,6 +1602,28 @@ _RUNS_TEXT = re.compile(r"\b(?:eval|iex|invoke-expression)\b|\b(?:bash|sh|zsh|pw
 # A command that writes to a place given by a variable: rm "$1", sed -i ... $f, Set-Content $p, > $out.
 _WRITES_VARIABLE = re.compile(r"(?:\b(?:rm|mv|cp|tee|touch|sed\s+-i|(?:set|add|clear|remove|move|copy|rename|new)-(?:content|item)|out-file)\b"
                               r"[^\n;|]*|>\s*[\"']?|\]::(?:write|append|delete|move|copy|replace|create)\w*\(\s*[\"']?)\$", re.I)
+
+
+def settings_reasons(kinds, code=None):
+    """The questions for these kinds. code: the program text they come from; its line that names the file is then shown."""
+    return [("ask", Reason(COMMAND_REASON[k], getattr(k, "places", ()), code and code_line(code, getattr(k, "places", ()))))
+            for k in sorted(kinds)]
+
+
+def code_line(code, places):
+    """The first line of program text that names one of these files, else None. Comments only count if nothing else does."""
+    names = [p.rstrip("/").rsplit("/", 1)[-1] for p in places]
+    lines = [ln.strip() for ln in code.splitlines() if any(n and n in ln.lower() for n in names)]
+    return next((ln for ln in lines if not ln.startswith(("#", "//", "*"))), lines[0] if lines else None)
+
+
+def add_part(results, start, seg):
+    """Remember for every new finding (from number start on) which part of the command it comes from."""
+    part = re.sub(r"<<text\d+", "<<...", seg).strip()
+    for i in range(start, len(results)):
+        decision, why = results[i]
+        if not getattr(why, "part", None):
+            results[i] = decision, Reason(why, getattr(why, "places", ()), part)
 
 
 def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=None, denies=False):
@@ -1575,12 +1649,14 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
         if not (offset and line[offset - 1] == "|" and line[max(0, offset - 2):offset] != "||"):
             handed_on = set()
         names.known["_"] = (None, handed_on)
-        end = offset + len(seg)
+        end, first_new = offset + len(seg), len(results)
         offset = end + (2 if line[end:end + 2] in ("&&", "||") else 1)
         if time.monotonic() > deadline:
             results.append(("ask", "this command is too long to check completely"))
-            if not denies and SETTINGS in text_kinds(line):
-                results.append(("ask", f"command names {WHAT[SETTINGS]} and could not be checked to the end"))
+            named = [] if denies else [k for k in text_kinds(line) if k == SETTINGS]
+            if named:
+                results.append(("ask", Reason(f"command names {WHAT[SETTINGS]} and could not be checked to the end", named[0].places)))
+            add_part(results, first_new, seg)
             break
         t = cd_target(seg)
         if t is not None:
@@ -1603,7 +1679,8 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
             not_a_file = known and folder == here and not re.search(r"[*?\[\]{}]", name) and not os.path.lexists(p)
             r = secret_check(p, unknown_cert=None if p == here or not_a_file else "ask")
             if r:
-                results.append((r[0], "command touches a " + r[1]))
+                uses = "command uses a " if r[0] == "ask" else "command touches a "
+                results.append((r[0], Reason(uses + r[1], getattr(r[1], "places", ()))))
         # D: recursive deletes
         results += delete_results(seg, cwd, here, known, by_name, names)
         progs = []
@@ -1621,15 +1698,15 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
                 if role == "code":
                     code = (code or "") + text
                     if not any(c[0] in INTERPRETERS for c in commands_in(seg, names)):
-                        results += [("ask", COMMAND_REASON[k]) for k in code_kinds(text, set(), here, names)]
+                        results += settings_reasons(code_kinds(text, set(), here, names), text)
                 elif role == "other":
-                    results += [("ask", COMMAND_REASON[k]) for k in unclear(mentioned_kinds(text, here, names))]
+                    results += settings_reasons(unclear(mentioned_kinds(text, here, names)), text)
                 if expands:                                        # $( ... ) in the text is carried out right away
                     for inner in _NESTED.findall(text):
                         results += check_shell(inner, here, powershell, depth + 1, seen, deadline, names) if depth < 2 else []
                 later.append((text, here))
             if not only_sets:
-                results += [("ask", COMMAND_REASON[k]) for k in sorted(settings_use(view, here, names, code, handed_on))]
+                results += settings_reasons(settings_use(view, here, names, code, handed_on), code)
             handed_on = handed_on | mentioned_kinds(seg, here, names)
             commands = commands_in(seg, names)
             progs = [c[0] for c in commands]
@@ -1650,6 +1727,7 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
                     if (w, here, ps, only_text) not in seen:
                         seen.add((w, here, ps, only_text))
                         results += check_shell(w, here, ps, depth + 1, seen, deadline, None if only_text else names, only_text)
+        add_part(results, first_new, seg)
     # The texts last: they can be long, and the commands themselves matter more if the time runs out.
     for text, at in later:
         results += check_shell(text, at, powershell, depth, seen, deadline, None, True)
@@ -1685,7 +1763,7 @@ def findings(d):
     """Everything the checks have to say about one hook input: a list of ("deny" | "ask", reason)."""
     tool, ti = d.get("tool_name", ""), d.get("tool_input") or {}
     cwd = canon(d.get("cwd") or os.getcwd())
-    results = [("ask", CONFIG_ERROR + "; fix it to stop these questions")] if CONFIG_ERROR else []
+    results = [("ask", Reason(CONFIG_ERROR + "; fix it to stop these questions", (canon(CONFIG_FILE),)))] if CONFIG_ERROR else []
     if tool in ("Bash", "PowerShell"):
         cmd = ti.get("command") or ""
         results += check_command(cmd, cwd, tool == "PowerShell")
@@ -1716,8 +1794,148 @@ def findings(d):
                 results.append(r)
             kind = config_kind(p) if writes and key in ("file_path", "notebook_path") else None
             if kind:
-                results.append(("ask", f"edit to {WHAT[kind]} ({p})"))
+                results.append(("ask", Reason(f"edit to {WHAT[kind]}", (p,))))
     return results
+
+
+def real_name(path):
+    """A path the way Windows shows it: with its capital letters, as far as it exists, and with backslashes."""
+    try:
+        shown = os.path.realpath(path)
+    except (OSError, ValueError):
+        shown = path
+    return (shown if canon(shown) == path else path).replace("/", os.sep)
+
+
+def shown_places(why, call):
+    """The files or folders a reason is about, the most telling ones first, as [(label, text, path)]. A file that is only
+    known by a piece of its path (built from a variable) is described with that piece."""
+    paths, pieces = [], []
+    for p in getattr(why, "places", ())[:40]:
+        inner = re.search(r"/([a-z]:/.*)", p)                      # two paths that were glued together: the second one counts
+        p = inner.group(1) if inner else p
+        (paths if re.match(r"[a-z]:/|//", p) else pieces).append(p)
+    exists = {p: os.path.lexists(p) for p in paths}
+    keep = []
+    for p in sorted(exists, key=lambda p: not exists[p]):
+        same_name = any(k.rsplit("/", 1)[-1] == p.rsplit("/", 1)[-1] for k in keep)
+        if not (any(q.startswith(p + "/") for q in paths) or same_name and not exists[p]):      # not the folder of another one
+            keep.append(p)
+    out = []
+    for p in keep:
+        shown = real_name(p)
+        if not exists[p]:                                          # not on the disk: use the capital letters of the command
+            whole = re.search(r"[/\\]+".join(map(re.escape, p.split("/"))), call, re.I)
+            head, sep, name = shown.rpartition(os.sep)
+            typed = re.search(re.escape(name), call, re.I)
+            shown = re.sub(r"[/\\]+", re.escape(os.sep), whole.group()) if whole else head + sep + (typed.group() if typed else name)
+        out.append(("Folder" if os.path.isdir(p) or ask_kind(why) == "recursive_delete" else "File", shown, p))
+    pieces = [t for t in pieces if not any(t in p for p in keep)]
+    return out + [("File", f'not known exactly, its path contains "{t}"', t) for t in pieces[:1]]
+
+
+def config_entry(why, places):
+    """The config field and value that a reason comes from, as 'field: "value"'. None for a rule that is built in."""
+    listed = re.search(r"\b(private folder|blocked site) (.+)$", why)
+    if listed:
+        return {"private folder": "private_folders", "blocked site": "blocked_sites"}[listed.group(1)] + f': "{listed.group(2)}"'
+
+    def name_is(p, entry):
+        return name_matches(p.rsplit("/", 1)[-1], [entry.lower()])
+
+    def path_is(p, entry):
+        return path_matches(p, path_rules([entry]))
+
+    if ask_kind(why) in ("settings_change", "settings_unclear", "instruction_file", "git_settings"):
+        fields = [("self_protected_paths", path_is), ("self_protected_file_names", name_is),
+                  ("self_protected_text", lambda p, entry: re.search(text_rule(entry), p))]
+    elif ask_kind(why) == "key_file" or "private key file" in why:
+        fields = [("key_file_names", name_is)]
+    elif "credentials folder" in why:
+        fields = [("secret_folders", path_is)]
+    elif "secrets file" in why:
+        fields = [("secret_file_names", name_is)]
+    else:
+        return None
+    for p in places:
+        for field, fits in fields:
+            for entry in CONFIG[field]:
+                if fits(p, entry):
+                    return f'{field}: "{entry}"'
+    return None
+
+
+MAX_PART = 140  # characters of the command shown in a question
+
+
+def shown_part(why, call):
+    """The part of the command that set off a question, shortened around the file name or word it is about. None if that is
+    the whole command, which Claude Code shows anyway."""
+    part = " ".join((getattr(why, "part", None) or "").split())
+    if not part or part == " ".join(call.split()) and len(part) <= MAX_PART:
+        return None
+    part = re.sub(r"^(?:(?:do|then|else)\s|[{(]\s*)+", "", part)
+    look_for = [p.rsplit("/", 1)[-1] for p in getattr(why, "places", ())] + re.findall(r"'([^']+)'", why)
+    look_for += {"force_push": ["push"], "plugin_disable": ["plugin"]}.get(ask_kind(why), [])
+    at = next((k for k in (part.lower().find(w.lower()) for w in look_for if w) if k >= 0), 0)
+    start = max(0, at - MAX_PART // 2) if at > MAX_PART * 2 // 3 else 0
+    return ("..." if start else "") + part[start:start + MAX_PART] + ("..." if len(part) > start + MAX_PART else "")
+
+
+def details(why, call):
+    """What a question says about one reason, as [(label, text)]: the file or folder, the part of the command, and the
+    rule with the config entry it comes from."""
+    places = shown_places(why, call)
+    lines = [(label, text) for label, text, _ in places[:2]]
+    if len(places) > 2:
+        lines.append(("Also", f"{len(places) - 2} more"))
+    part = shown_part(why, call)
+    if part:
+        lines.append(("Stopped at" if "too long" in why else "Found in", part))
+    entry = config_entry(why, [p for _, _, p in places])
+    return lines + [("Rule", (ask_kind(why) or "other") + (f", from {entry}" if entry else " (built in)"))]
+
+
+MAX_REASONS = 4  # reasons shown in one question; the log has them all
+
+
+def question(reasons, call, answer):
+    """The text you see when the guard asks: what it found, in which file, by which rule and config entry, and whether the
+    call is approved automatically. Short lines, so that it can be read at a glance."""
+    groups = {}
+    for why in reasons:                                            # rm -rf a b c: one reason, not three
+        groups.setdefault((ask_kind(why), getattr(why, "part", None) or why), []).append(why)
+    head, out = "\U0001F536 GUARD ASKS", []
+    for n, same in enumerate(list(groups.values())[:MAX_REASONS], 1):
+        text = same[0] + (f" (and {len(same) - 1} more like this)" if len(same) > 1 else "")
+        out.append(f"{head}: {text}" if len(groups) == 1 else f"{n}. {text}")
+        out += [f"{'' if len(groups) == 1 else '   '}{label}: {text}" for label, text in details(same[0], call)]
+    if len(groups) > 1:
+        out.insert(0, f"{head}, for {len(groups)} reasons:")
+    if len(groups) > MAX_REASONS:
+        out.append(f"...and {len(groups) - MAX_REASONS} more, see the log")
+    own = os.path.join(USER_CONFIG_DIR, "guard.config.json")
+    # The plugin's default is replaced by every update, so changes belong in a copy.
+    where = real_name(canon(CONFIG_FILE)) + ("" if canon(CONFIG_FILE) == canon(own) else f" (the default; to change it, copy it to {own})")
+    return hooklib.redact("\n".join([*out, f"Auto-approve: {answer}", f"Config: {where}"]))
+
+
+def log_text(why, call):
+    """One reason with its details, for the log: all on one line."""
+    return f"{why} (" + "; ".join(f"{label.lower()}: {text}" for label, text in details(why, call)) + ")"
+
+
+def approval_text(kinds, cfg):
+    """Whether a question is approved automatically, and which config field and value decide that."""
+    if not cfg["auto_approve_asks"]:
+        return "no, because auto_approve_asks is false"
+    never = [f'"{k}"' for k in kinds if k in cfg["auto_approve_never"]]
+    if never:
+        return f"no, because auto_approve_never contains {' and '.join(never)}"
+    if not may_auto_approve(kinds, cfg):
+        return "no, this question always waits"
+    listed = " and ".join(f'"{k}"' for k in kinds) + (" is not" if len(kinds) == 1 else " are not") + " in auto_approve_never"
+    return f"yes, if you don't answer (auto_approve_after_seconds: {cfg['auto_approve_after_seconds']}; {listed})"
 
 
 def deny_hint(reason):
@@ -1770,10 +1988,18 @@ def main():
     r = strongest(results)
     if r:
         # Every reason for this decision, not only the first: one of them may be why a question has to wait.
-        why = "; ".join(dict.fromkeys(reason for decision, reason in results if decision == r[0]))
+        reasons = [reason for decision, reason in merged(results) if decision == r[0]]
+        why = "; ".join(reasons)
         outcome = ""
         if r[0] == "ask":
-            outcome = "waits for your answer"
+            outcome, answer = "waits for your answer", "no, waits for you"
+            call = str(hooklib.call_text(d))
+            try:
+                why = "; ".join(log_text(reason, call) for reason in reasons)
+                kinds = sorted({ask_kind(reason) or "" for _, reason in results})
+                answer = approval_text(kinds, CONFIG)
+            except Exception:
+                pass  # the reasons without the details
             try:
                 # The note must exist before Claude Code opens the prompt, so it is written before the answer.
                 kinds = sorted({ask_kind(reason) or "" for _, reason in results})
@@ -1781,11 +2007,18 @@ def main():
                     hooklib.save_note(d, why, kinds)
                     outcome = f"approved automatically after {CONFIG['auto_approve_after_seconds']} s without an answer"
             except Exception:
-                pass  # without a note the question simply waits for you
+                answer = "no, waits for you"                      # without a note the question simply waits for you
+        else:
+            entries = [config_entry(reason, getattr(reason, "places", ())) for reason in reasons]
+            why += "".join(f" | config: {entry}" for entry in dict.fromkeys(entries) if entry)
         # The answer is printed before the log line is written, so a slow log write can never delay it past the hook's timeout.
         # The symbol makes guard prompts easy to tell apart from Claude Code's own permission prompts.
-        label = "⛔ GUARD DENIED" if r[0] == "deny" else "🔶 GUARD ASKS"
-        msg = f"{label} (guard.py): {why} | {deny_hint(r[1]) if r[0] == 'deny' else outcome}"
+        msg = f"⛔ GUARD DENIED (guard.py): {why} | {deny_hint(r[1])}"
+        if r[0] == "ask":
+            try:
+                msg = question(reasons, call, answer)
+            except Exception:                                    # a plain text is better than no question
+                msg = f"\U0001F536 GUARD ASKS: {'; '.join(reasons)}\nAuto-approve: {answer}"
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": r[0],
                                           "permissionDecisionReason": msg}}, sys.stdout)
         sys.stdout.flush()

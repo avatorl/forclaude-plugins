@@ -64,9 +64,29 @@ The guard sees what Claude asks for, not what the browser ends up showing. It ca
 
 For sites that really matter, also keep them out of Claude's reach in Chrome itself, for example by installing the Claude extension only in a Chrome profile that isn't signed in to them.
 
+## What a question tells you
+
+```
+🔶 GUARD ASKS: command may change an instruction file for Claude
+File: D:\MyProject\CLAUDE.md
+Found in: sed -i 's/old/new/' CLAUDE.md
+Rule: instruction_file, from self_protected_file_names: "CLAUDE.md"
+Auto-approve: no, because auto_approve_never contains "instruction_file"
+Config: C:\Users\you\.claude\guard-and-audit\guard.config.json
+```
+
+- **First line**: what the guard found.
+- **File** or **Folder**: what it's about and where it is. If the path is built from a variable, the guard shows the piece it recognized.
+- **Found in**: the part of the command that caused the question. It's left out if that's the whole command.
+- **Rule**: the kind of question, and the config field and value it comes from. `(built in)` means the rule has no entry in the config; you can still choose whether it waits for you.
+- **Auto-approve**: whether the action goes ahead if you don't answer, and the setting that decides it.
+- **Config**: the file to edit if you want to change one of these settings.
+
+If there are several reasons, each has its own file, part and rule. When the guard blocks something, its message names the config field and value too.
+
 ## Unanswered questions
 
-When the guard asks and you don't answer, the call is approved after 60 seconds, unless it's a kind of question that always waits. The question itself says which of the two applies. Actions the guard *blocks* stay blocked. Three options in the config file control this:
+When the guard asks and you don't answer, the call is approved after 60 seconds, unless it's a kind of question that always waits. [The question itself](#what-a-question-tells-you) says which of the two applies. Actions the guard *blocks* stay blocked. Three options in the config file control this:
 
 - `auto_approve_asks`: `true` (default) or `false`. With `false`, every question waits for you.
 - `auto_approve_after_seconds`: how long to wait, from 10 to 540.
@@ -99,7 +119,7 @@ If you have your own config from an older version, automatic approval is on for 
 
 Good to know:
 
-- A question can have several reasons. The question and the log show all of them, and one reason that must wait makes the whole question wait.
+- A question can have several reasons. The question shows up to four, the log shows all of them, and one reason that must wait makes the whole question wait.
 - Only the guard's own questions are approved, not Claude Code's other permission prompts. But if one of your own "ask" rules covers the same call, the single prompt answers both, so it is approved too.
 - Every automatic approval is logged first, with the reasons, the waiting time and the purpose Claude stated beforehand. If it can't be logged, even after several tries, it isn't approved. The stated purpose is Claude's own claim, not proof.
 - If you approve a command yourself and it's still running when the time is up, it gets an `AUTO` line too. When it ends, a `MANUAL` line corrects that.
@@ -108,7 +128,7 @@ To review these calls, type `/guard-log-review auto`. With side-pane installed, 
 
 ## The logs
 
-Each session writes to `~/.claude/audit/YYYY-MM/<session id>.log`, one line per action: time, session id, what happened (`ok`, `FAIL`, `DENY`, `ASK`, `AUTO` or `MANUAL`), tool, folder, and the command or file name (never file contents). Secrets that look like keys, tokens or passwords are replaced by `[REDACTED]` first, but other formats can slip through, so treat the logs as private.
+Each session writes to `~/.claude/audit/YYYY-MM/<session id>.log`, one line per action: time, session id, what happened (`ok`, `FAIL`, `DENY`, `ASK`, `AUTO` or `MANUAL`), tool, folder, and the command or file name (never file contents). Lines from the guard end with the reason, including the file, the part of the command, the rule and the config entry. Secrets that look like keys, tokens or passwords are replaced by `[REDACTED]` first, but other formats can slip through, so treat the logs as private.
 
 Only the four newest month folders are kept. When a fifth month starts, the oldest folder is deleted.
 

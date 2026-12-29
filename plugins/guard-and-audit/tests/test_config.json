@@ -18,12 +18,12 @@
     { "path": "C:/GuardTest/ClientData", "match_name_in_text": false }
   ],
 
-  "_secret_file_names": "DENY (check B). File name patterns treated as secrets in any folder, matched against the file name only: .env files hold app passwords, id_* are SSH keys, .git-credentials/.netrc/.pgpass hold saved logins, .pfx/.p12/.jks/.keystore are key bundles. Add your own (e.g. password.txt, *.kdbx).",
+  "_secret_file_names": "DENY (check B). File name patterns treated as secrets in any folder, matched against the file name only: .env files hold app passwords, id_* are SSH keys, .git-credentials/.netrc/.pgpass hold saved logins, .pfx/.p12/.jks/.keystore are key bundles, .ppk files are PuTTY's private keys. Add your own (e.g. password.txt, *.kdbx).",
   "secret_file_names": [
     ".env", ".env.*",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
     ".git-credentials", ".netrc", "_netrc", ".pgpass", ".credentials.json",
-    "*.pfx", "*.p12", "*.jks", "*.keystore"
+    "*.pfx", "*.p12", "*.jks", "*.keystore", "*.ppk"
   ],
 
   "_secret_file_name_exceptions": "ALLOWED. Names that match secret_file_names but are templates without real values.",

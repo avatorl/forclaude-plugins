@@ -195,6 +195,63 @@ kinds("plugin_disable", "cd x && claude plugin uninstall a@b")
 kinds("force_push", "git push -f origin main")
 guard.CFG_NAMES = saved_names
 
+# ---- What a question says --------------------------------------------------------------------------------------------
+# Every question must name what was found, the file, the part of the command, the rule with its config entry, and whether it
+# is approved automatically and why.
+
+def says(parts, cmd=None, tool="Bash", cwd=REPO, never=("settings_change",), **tool_input):
+    """Build the question for a call and check that it has all of these lines or pieces ("-x" = must not contain x)."""
+    ti = {"command": cmd} if cmd else tool_input
+    call = {"tool_name": tool, "cwd": cwd, "tool_input": ti}
+    asks = [why for dec, why in guard.merged(guard.findings(call)) if dec == "ask"]
+    cfg = dict(guard.CONFIG, auto_approve_never=list(never), auto_approve_asks=True, auto_approve_after_seconds=30)
+    text = guard.question(asks, str(guard.hooklib.call_text(call)), guard.approval_text(sorted({guard.ask_kind(w) or "" for w in asks}), cfg))
+    wrong = [q for q in parts if (q[1:] in text if q.startswith("-") else q not in text)]
+    if wrong or "\nRule: " not in text and "\n   Rule: " not in text:
+        failures.append(f"question for {cmd or ti!r} should fit {wrong}:\n{text}")
+    else:
+        print(f"ok   question text for {str(cmd or ti)[:80]!r}")
+
+
+guard.CFG_NAMES, saved_names = ["claude.md"], guard.CFG_NAMES
+saved_config, guard.CONFIG = guard.CONFIG, dict(guard.CONFIG, self_protected_file_names=["CLAUDE.md"], self_protected_text=[".claude/settings"],
+                                                self_protected_paths=["*/.claude/settings.json"], key_file_names=["*.pem", "*.key"])
+WAITS, GOES_ON = 'Auto-approve: no, because auto_approve_never contains "settings_change"', "Auto-approve: yes, if you don't answer (auto_approve_after_seconds: 30; "
+# a file tool: the file itself, no part of a command
+says(["edit to Claude settings", "\nFile: D:\\SomeRepo\\.claude\\settings.json\n", 'Rule: settings_change, from self_protected_paths: "*/.claude/settings.json"',
+      WAITS, "\nConfig: ", "-Found in"], tool="Edit", file_path="D:/SomeRepo/.claude/settings.json")
+# a command: the file, and only the part that matters
+says(["may change an instruction file", "\nFile: D:\\", "\\docs\\CLAUDE.md\n", "\nFound in: sed -i s/a/b/ docs/CLAUDE.md\n",
+      'Rule: instruction_file, from self_protected_file_names: "CLAUDE.md"', GOES_ON + '"instruction_file" is not in auto_approve_never)', "-npm"],
+     "npm run build && sed -i s/a/b/ docs/CLAUDE.md; ls")
+# a script: the line that names the file
+says(["\nFile: D:\\", "\\CLAUDE.md\n", "\nFound in: p = 'CLAUDE.md'\n"], python("import re", "p = 'CLAUDE.md'", "s = open(p).read()", "open(p, 'w').write(s)"))
+# a path that isn't known completely
+says(['File: not known exactly, its path contains ".claude/settings"', 'from self_protected_text: ".claude/settings"'], "rm $X/.claude/settings.old; ls")
+# two reasons: both are explained, and the one that makes it wait is named
+says(["GUARD ASKS, for 2 reasons:", "\n1. ", "\n2. ", "   Rule: recursive_delete (built in)", "   Rule: settings_change, from ", WAITS],
+     "rm -rf $SOMEDIR; echo x > .claude/settings.json")
+# several targets in one delete are one reason
+says(["GUARD ASKS: recursive delete; can't tell where '$A' is (and 2 more like this)", "-1. "], "rm -rf $A $B $C; ls")
+says(["Rule: force_push (built in)", "\nFound in: git push --force origin main\n"], "git add . ; git push --force origin main")
+says(["Rule: plugin_disable (built in)", "\nFound in: claude plugin disable x@y\n"], "claude plugin disable x@y; ls")
+says(['Rule: key_file, from key_file_names: "*.pem"'], "cat *.pem; ls")
+# long parts are shortened around the file name, and secrets don't show up
+says(["...", "CLAUDE.md", "-" + "x" * 150], f"sed -i 's/{'x' * 300}/y/' CLAUDE.md; ls")
+says(["[REDACTED]", "-hunter2hunter2"], "password=" + "hunter2hunter2 tee CLAUDE.md; ls")
+says(["no, because auto_approve_never contains"], "git push --force origin main", never=("force_push",))
+if guard.approval_text(["force_push"], dict(guard.CONFIG, auto_approve_asks=False)) != "no, because auto_approve_asks is false":
+    failures.append("switched-off approval isn't explained")
+guard.CONFIG, guard.CFG_NAMES = saved_config, saved_names
+
+# blocks name the config entry too
+for why, want in ((guard.secret_check(guard.canon("D:/SomeRepo/x.ppk"))[1], 'secret_file_names: "*.ppk"'),
+                  (guard.secret_check(guard.canon("D:/SomeRepo/.ssh/x"))[1], 'secret_folders: "*/.ssh"'),
+                  ("command touches the private folder D:/Clients", 'private_folders: "D:/Clients"'),
+                  ("blocked site example.com", 'blocked_sites: "example.com"'), ("disk formatting", None)):
+    got = guard.config_entry(why, getattr(why, "places", ()))
+    print(f"ok   config entry {want}") if got == want else failures.append(f"config entry for {why!r}: expected {want}, got {got}")
+
 # ---- Variables in folder deletes -------------------------------------------------------------------------------------
 SCRATCH = guard.CLAUDE_TEMP + "/s/1/scratchpad"
 USER = "/c/Users/someone"
@@ -420,6 +477,11 @@ try:
     sh(None, "git add . && git commit -m t", cwd=repo)                                       # readable: no prompt
     open(os.path.join(repo, "a.txt"), "w").write(f"x\f{fake_key}\n")
     sh("deny", "git commit -am t", cwd=repo)
+    # a PuTTY key under an ordinary name; a text that only mentions the format is fine
+    open(os.path.join(repo, "a.txt"), "w").write("PuTTY-User-Key-File-" + "3: ssh-ed25519\nEncryption: none\n")
+    sh("deny", "git commit -am t", cwd=repo)
+    open(os.path.join(repo, "a.txt"), "w").write("Files that start with PuTTY-User-Key-File are keys.\n")
+    sh(None, "git commit -am t", cwd=repo)
 finally:
     shutil.rmtree(repo, ignore_errors=True)
     shutil.rmtree(other, ignore_errors=True)
