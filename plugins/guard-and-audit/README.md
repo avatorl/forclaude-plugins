@@ -5,7 +5,7 @@
 When Claude works for you, it can read files, run commands and change things. This plugin adds:
 
 - **The guard.** It looks at every action *before* it happens and blocks the risky ones: reading a file full of passwords, touching a folder you've marked private, opening a website you've put off limits, deleting a whole folder outside your project, wiping a disk, or saving a secret into git. It asks you first before anything that could switch the guard itself off, such as changing Claude's settings or disabling a plugin.
-- **Questions don't hold Claude up forever.** If you don't answer one of the guard's questions within a minute, it's approved for you and marked `AUTO` in the log. Changes to Claude's settings, switching off plugins and force pushes always wait for you. You can change that list, or [switch this off](#unanswered-questions).
+- **Questions don't hold Claude up forever.** If you don't answer one of the guard's questions within a minute, it's approved for you and marked `AUTO` in the log. The questions that matter most always wait for you, such as changes to Claude's settings, switching off plugins and force pushes. You can change that list and the waiting time, or [switch this off](#unanswered-questions).
 - **The audit log.** It writes down what Claude ran, what failed, and every time the guard blocked or asked. Each Claude session gets its own log file, so you can look back at exactly what one session did.
 - **A live view, if you also install [side-pane](../side-pane).** Its Audit tab shows this session's blocked, asked-about and failed actions as they happen, next to your chat. side-pane reads the log this plugin writes.
 - **A review skill, `/guard-log-review`.** It reads those logs and explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
@@ -50,7 +50,7 @@ Every option is explained inside the file. Good first changes:
 - Add your own secret file names to `secret_file_names`, for example `password.txt` or `*.kdbx`.
 - If you use a global git hooks folder, add it to `self_protected_paths`.
 
-If the config is missing or has a typo, the guard **asks about every action** until it's fixed, so a mistake never silently turns protection off. Changing your config file asks you first, so Claude can't quietly loosen it.
+If the config is missing or has a typo, the guard **asks about every action** until it's fixed, so a mistake never silently turns protection off. Until then it works with the last version of your config that had no mistakes. Changing your config file asks you first, so Claude can't quietly loosen it.
 
 ## Blocked websites
 
@@ -66,19 +66,42 @@ For sites that really matter, also keep them out of Claude's reach in Chrome its
 
 ## Unanswered questions
 
-When the guard asks and you don't answer, the call is approved after 60 seconds. Actions the guard *blocks* stay blocked. Three options in the config file control this:
+When the guard asks and you don't answer, the call is approved after 60 seconds, unless it's a kind of question that always waits. The question itself says which of the two applies. Actions the guard *blocks* stay blocked. Three options in the config file control this:
 
 - `auto_approve_asks`: `true` (default) or `false`. With `false`, every question waits for you.
 - `auto_approve_after_seconds`: how long to wait, from 10 to 540.
-- `auto_approve_never`: the kinds of question that always wait. Default: `settings_change`, `plugin_disable` and `force_push`. You can add `recursive_delete`, `key_file` and `commit_scan`; `[]` excludes nothing.
+- `auto_approve_never`: the kinds of question that always wait. `[]` excludes nothing.
 
-If you have your own config from an older version, this is on for you too, with these defaults.
+| Kind | The question is about | Waits by default |
+|---|---|---|
+| `settings_change` | changing Claude's own config: its settings, hook scripts, installed plugins, this guard, `~/.claude/CLAUDE.md` | yes |
+| `settings_unclear` | a program the guard doesn't know gets one of those files, and may change it | yes |
+| `plugin_disable` | switching a plugin off or removing it | yes |
+| `instruction_file` | changing other instruction files, such as a project's `CLAUDE.md` or a `SKILL.md` | yes |
+| `git_settings` | changing git's hooks or settings | yes |
+| `force_push` | replacing history on a git server | yes |
+| `unchecked` | a call the guard couldn't check completely | yes |
+| `config_problem` | any call while your config file has a mistake | yes |
+| `recursive_delete` | deleting a folder when the guard can't tell where it is | no |
+| `key_file` | a certificate file that couldn't be checked for a private key | no |
+| `commit_scan` | a commit that couldn't be scanned completely for secrets | no |
+
+**To be interrupted as little as possible**, let only real changes to Claude's config and switched-off plugins wait:
+
+```json
+"auto_approve_after_seconds": 30,
+"auto_approve_never": ["settings_change", "plugin_disable"]
+```
+
+This is less safe: for example, an unanswered force push then goes through after 30 seconds.
+
+If you have your own config from an older version, automatic approval is on for you too. If your config has its own `auto_approve_never` list, that list counts, so add the new kinds you want to wait for.
 
 Good to know:
 
-- Questions about calls the guard couldn't check completely always wait, and so does everything while the config is broken.
+- A question can have several reasons. The question and the log show all of them, and one reason that must wait makes the whole question wait.
 - Only the guard's own questions are approved, not Claude Code's other permission prompts. But if one of your own "ask" rules covers the same call, the single prompt answers both, so it is approved too.
-- Every automatic approval is logged first, with the reason, the waiting time and the purpose Claude stated beforehand. If it can't be logged, it isn't approved. The stated purpose is Claude's own claim, not proof.
+- Every automatic approval is logged first, with the reasons, the waiting time and the purpose Claude stated beforehand. If it can't be logged, even after several tries, it isn't approved. The stated purpose is Claude's own claim, not proof.
 - If you approve a command yourself and it's still running when the time is up, it gets an `AUTO` line too. When it ends, a `MANUAL` line corrects that.
 
 To review these calls, type `/guard-log-review auto`. With side-pane installed, its Audit tab opens by itself and shows them.
@@ -100,7 +123,7 @@ Type `/guard-log-review`, optionally with `deny` (default), `ask`, `auto` (quest
 ## If something goes wrong
 
 - **Every action is blocked** with a message about `onFailure`: the guard couldn't start or crashed, usually because `python` isn't found. Fix Python, or switch the plugin off in `/plugin` (that menu isn't checked by the guard) until it's fixed.
-- **Every action asks** with "guard.config.json can't be used": your config file has a typo. The message names the problem.
+- **Every action asks** with "guard.config.json can't be used": your config file has a typo. The message names the problem. Meanwhile, the last working version of your config applies (`last-working.config.json`, kept next to it).
 - **Too many prompts**: run `/guard-log-review ask` to see which rule causes them and how to narrow it.
 
 ---
@@ -111,8 +134,8 @@ Type `/guard-log-review`, optionally with `deny` (default), `ask`, `auto` (quest
 
 The plugin's `hooks/hooks.json` registers four hooks. Each runs `python -I -S` (isolated mode: no user site packages, no `PYTHONPATH`) on a script in `scripts/`, found through `${CLAUDE_PLUGIN_ROOT}`.
 
-- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep, Glob and WebFetch, and for the Claude in Chrome tools `navigate`, `javascript_tool` and `browser_batch`. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). It stops looking through a very long command after 3 seconds, and through a commit after 5, and asks you instead. Errors it catches itself, including malformed input, become "ask". Other tools (other MCP servers, web search, the remaining browser tools) are not checked.
-- **`auto_approve.py`**, on `PermissionRequest` for the shell, file and search tools. For a question that may be approved automatically, `guard.py` leaves a small pending note in `~/.claude/guard-and-audit/pending` (a fingerprint of the call, its id, the reason; never the command). Without a note this script does nothing. With one, it waits next to the open prompt, checks that the call hasn't been answered and the config still allows it, writes the `AUTO` line, and approves. Any error means no approval. Whether you answered is read from Claude Code's conversation file, whose format isn't documented and could change.
+- **`guard.py`**, on `PreToolUse` for Bash, PowerShell, Read, Edit, Write, MultiEdit, NotebookEdit, Grep, Glob and WebFetch, and for the Claude in Chrome tools `navigate`, `javascript_tool` and `browser_batch`. It **blocks**: it answers deny, ask, or nothing. It uses a 10-second timeout and `onFailure: block`, so if it can't start, crashes or runs too long, the tool call is blocked (it fails closed). It stops looking through a very long command after 3 seconds, and through a commit after 5, and asks you instead. Errors it catches itself, including malformed input, become "ask" (kind `unchecked`). Other tools (other MCP servers, web search, the remaining browser tools) are not checked.
+- **`auto_approve.py`**, on `PermissionRequest` for the same tools as the guard. For a question that may be approved automatically, `guard.py` leaves a small pending note in `~/.claude/guard-and-audit/pending` (a fingerprint of the call, its id, the reasons and their kinds; never the command). Without a note this script does nothing. With one, it waits next to the open prompt, checks that the call hasn't been answered and the config still allows it, writes the `AUTO` line, and approves. If the log is busy it tries again, up to 10 times. Any other error means no approval. Whether you answered is read from Claude Code's conversation file, whose format isn't documented and could change.
 - **`audit.py`**, on `PostToolUse` and `PostToolUseFailure` for Bash, PowerShell, Edit, Write, MultiEdit and NotebookEdit. It runs in the background, never delays Claude, blocks nothing, and silently skips a line it can't write.
 - **`hooklib.py`** is a library the scripts use: secret redaction, the pending notes, and the log writer. Hooks and subagents of one session can write at the same moment, so writers take turns through a lock file (`~/.claude/audit/.lock`). A writer waits at most 2 seconds, then skips its line, so a stuck lock never holds up the guard. The guard prints its answer before it writes the log line.
 
@@ -122,19 +145,32 @@ The plugin's `hooks/hooks.json` registers four hooks. Each runs `python -I -S` (
 |---|---|
 | A. Private folders | Blocks reading, listing or changing the folders in `private_folders`, including through relative paths, junctions and symlinks |
 | B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key, and it asks if it can't look inside. A bare name in a command that is no file in the current folder (`k.key` in program code) is ignored |
-| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks; reading is free, and so is staging an instruction file such as `CLAUDE.md` with a plain `git add`. Exception: running a `.py` script that really lives in `~/.claude/plugins/cache` as `python script.py <plain arguments>` (e.g. the image viewer) is allowed; any redirection, `$`, backticks, `..` escape or settings path as an argument is still checked |
-| D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks when the target can't be worked out. Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
-| E. Dangerous commands | Blocks skipping git's safety checks, running a download straight in a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove` |
+| C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks. [How it tells a change from a mention](#how-self-protection-reads-a-command) |
+| D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks when the target can't be worked out. Variables set in the same command are looked up, but a target that depends on one only leads to a question, never to a block. Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
+| E. Dangerous commands | Blocks skipping git's safety checks, running a download straight in a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove`, when the command really runs them and doesn't just mention them |
 | F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
 | G. Blocked websites | Blocks `navigate` and WebFetch when a site in `blocked_sites` appears anywhere in the address (`%`-codes and similar spellings are undone first), and `javascript_tool` when the code names it, also inside `browser_batch`. `*` works as a wildcard: `*.example.com` covers only the names under example.com |
 
 Where several checks fire, deny wins over ask. Each check is explained in the comments of `scripts/guard.py`.
+
+### How self-protection reads a command
+
+A command that only reads Claude's settings, or mentions them in a text, isn't a change. So the guard looks at what each part of a command does:
+
+- **Which program runs, and which of its words are files it changes.** `cp settings.json backup.json` only reads the settings; `cp new.json ~/.claude/settings.json` changes them.
+- **Where the output goes**: `>`, `>>`, `tee`, `Set-Content`, `Out-File` and downloads.
+- **What variables, loops, pipes and `cd` stand for**, when that can be seen in the command itself.
+- **Texts** (here-documents and here-strings): a document or commit message is only text. A script is checked for what it does, and for Python, Node and similar code the guard looks for the files it writes to.
+
+If a program the guard doesn't know gets a protected file, or a script uses one in an unclear way, the question has the kind `settings_unclear`. Files in the temp folder don't count, because no program uses the settings there, and neither do `README.md`, change logs and licence files. Running a script that belongs to an installed plugin, and staging an instruction file with `git add`, aren't changes either.
 
 ### Config lookup
 
 1. `GUARD_AND_AUDIT_CONFIG` environment variable, for the tests. It is honored only for a file inside the plugin's own folder, so it can't point the guard at a weaker config elsewhere.
 2. `~/.claude/guard-and-audit/guard.config.json`, your own copy.
 3. The plugin's `scripts/guard.config.json`.
+
+While your own copy works, the guard keeps a spare of it as `~/.claude/guard-and-audit/last-working.config.json`, and uses that when your copy has a mistake.
 
 The plugin's folder and `~/.claude/guard-and-audit` are always self-protected, even if the config leaves them out.
 

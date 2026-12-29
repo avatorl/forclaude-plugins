@@ -3,7 +3,7 @@
 # =====================================================================================================================
 #  Each case runs the real guard.py and then auto_approve.py on a pretend tool call (nothing is executed), with a
 #  throw-away home folder, so your own config, notes and logs are never touched. The waiting time is cut to 2 seconds and
-#  the cases run side by side, so the whole file takes well under a minute.
+#  the cases run side by side, so the whole file takes about half a minute.
 #
 #  Run, from the plugin's folder:  python -I -S tests/test_auto_approve.py
 # =====================================================================================================================
@@ -12,12 +12,18 @@ from concurrent.futures import ThreadPoolExecutor
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SCRIPTS = os.path.join(PLUGIN, "scripts")
+sys.path.insert(0, SCRIPTS)
+import hooklib  # noqa: E402  (only its lock is used here, on a file in the throw-away home folder)
+
 with open(os.path.join(SCRIPTS, "guard.config.json"), encoding="utf-8") as f:
     DEFAULT = json.load(f)
 # Runs the real script with a 2-second wait (the config itself allows no less than 10).
 FAST = (f"import sys; sys.path.insert(0, {SCRIPTS!r}); import auto_approve, guard; "
         "guard.CONFIG['auto_approve_after_seconds'] = 2; auto_approve.main()")
+# Runs the real guard with a bug in it.
+CRASHING = f"import sys; sys.path.insert(0, {SCRIPTS!r}); import guard; guard.findings = lambda d: 1 / 0; guard.main()"
 DELETE = "rm -rf $SOMEDIR"                          # a question of a kind that may be approved
+SETTINGS = "echo x > ~/.claude/settings.json"       # a change to Claude's settings
 SECRET = "password=" + "hunter2hunter2"
 
 
@@ -40,7 +46,7 @@ def finish(p):
 
 
 def scenario(command=DELETE, config=None, raw_config=None, guard_runs=True, during=None, after=None, transcript=(),
-             description=None):
+             description=None, working_copy=None, guard_code="guard.py"):
     """Play one question through. during(home, msg, env) happens while the prompt is open, after(...) once the waiting
     is over. Returns (approved, log lines, names of the notes left behind)."""
     home = tempfile.mkdtemp(prefix="auto-approve-test-")
@@ -49,6 +55,9 @@ def scenario(command=DELETE, config=None, raw_config=None, guard_runs=True, duri
         os.makedirs(own)
         with open(os.path.join(own, "guard.config.json"), "w", encoding="utf-8") as f:
             f.write(raw_config or json.dumps(dict(DEFAULT, **(config or {}))))
+        if working_copy:                              # what the guard kept while the config still worked
+            with open(os.path.join(own, "last-working.config.json"), "w", encoding="utf-8") as f:
+                json.dump(dict(DEFAULT, **working_copy), f)
         talk = os.path.join(home, "talk.jsonl")
         with open(talk, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(e) + "\n" for e in transcript)
@@ -57,7 +66,7 @@ def scenario(command=DELETE, config=None, raw_config=None, guard_runs=True, duri
         tool_input = {"command": command, **({"description": description} if description else {})}
         msg = {"session_id": "s1", "cwd": home, "tool_name": "Bash", "tool_input": tool_input, "transcript_path": talk}
         if guard_runs:
-            finish(run("guard.py", dict(msg, tool_use_id="toolu_1"), env))
+            finish(run(guard_code, dict(msg, tool_use_id="toolu_1"), env))
         p = run(FAST, msg, env)
         if during:
             time.sleep(1)
@@ -113,6 +122,29 @@ def block_log(home, msg, env):
     open(os.path.join(home, ".claude", "audit"), "w").close()
 
 
+def busy_log(home, msg, env):
+    """Another session keeps the log locked for longer than one try lasts."""
+    with open(os.path.join(home, ".claude", "audit", ".lock"), "a+b") as f:
+        unlock = hooklib._lock(f)
+        time.sleep(4.5)
+        unlock()
+
+
+KEPT = {}
+
+
+def look_at_copy(name):
+    """Remember which waiting time the kept copy of the config has (None without a copy)."""
+    def look(home, msg, env):
+        try:
+            with open(os.path.join(home, ".claude", "guard-and-audit", "last-working.config.json"), encoding="utf-8") as f:
+                KEPT[name] = json.load(f)["auto_approve_after_seconds"]
+        except OSError:
+            KEPT[name] = None
+        call_finished(home, msg, env)
+    return look
+
+
 CALL = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash"}]}}
 TALK = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "older remark"}]}},
         {"type": "user", "message": {"content": "please clean up"}},
@@ -120,6 +152,8 @@ TALK = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "
         CALL]
 LONG = "cat > n.md <<'EOF'\n" + "".join(f"use tool{i} to do 'some thing' in src/app{i}/main.py; then\n"
                                        for i in range(4000)) + "EOF"
+# A setup in which only changes to Claude's settings and switching plugins off wait.
+FEW = {"auto_approve_never": ["settings_change", "plugin_disable"]}
 OLD_CONFIG = {k: v for k, v in DEFAULT.items() if "auto_approve" not in k}
 
 CASES = {   # name: (should be approved, scenario options)
@@ -136,14 +170,33 @@ CASES = {   # name: (should be approved, scenario options)
     "switched off": (False, dict(config={"auto_approve_asks": False})),
     "switched off while waiting": (False, dict(during=setting(auto_approve_asks=False))),
     "kind excluded while waiting": (False, dict(during=setting(auto_approve_never=["recursive_delete"]))),
-    "excluded: settings change": (False, dict(command="echo x > ~/.claude/settings.json")),
+    "excluded: settings change": (False, dict(command=SETTINGS)),
+    "excluded: perhaps a settings change": (False, dict(command="mytool --fix ~/.claude/settings.json")),
+    "excluded: instruction file": (False, dict(command="echo x > D:/x/CLAUDE.md")),
     "excluded: plugin switched off": (False, dict(command="claude plugin disable x")),
     "excluded: force push": (False, dict(command="git push --force origin main")),
     "excluded kind mixed with an allowed one": (False, dict(command=DELETE + "; git push --force origin main")),
     "empty exclusion list": (True, dict(command="git push --force origin main", config={"auto_approve_never": []},
                                         after=approval_counted)),
-    "not checked completely": (False, dict(command=LONG, config={"auto_approve_never": []})),
-    "broken config": (False, dict(raw_config="{")),
+    "excluded: not checked completely": (False, dict(command=LONG)),
+    "few exclusions: not checked completely": (True, dict(command=LONG, config=FEW, after=approval_counted)),
+    "few exclusions: perhaps a settings change": (True, dict(command="mytool --fix ~/.claude/settings.json", config=FEW,
+                                                             after=approval_counted)),
+    "few exclusions: instruction file": (True, dict(command="echo x > D:/x/CLAUDE.md", config=FEW, after=approval_counted)),
+    "few exclusions: git hook": (True, dict(command="echo x > D:/x/.git/hooks/pre-push", config=FEW, after=approval_counted)),
+    "few exclusions: excluded: settings change": (False, dict(command=SETTINGS, config=FEW)),
+    "few exclusions: excluded: plugin switched off": (False, dict(command="claude plugin uninstall x@y", config=FEW)),
+    "few exclusions: excluded: settings change among others": (False, dict(command=f"{DELETE}; {SETTINGS}", config=FEW)),
+    "few exclusions: several reasons": (True, dict(command=DELETE + "; git push --force origin main", config=FEW,
+                                                   after=approval_counted)),
+    "the guard has a bug": (True, dict(guard_code=CRASHING, config=FEW, after=approval_counted)),
+    "excluded: the guard has a bug, settings change": (False, dict(command=SETTINGS, guard_code=CRASHING, config=FEW)),
+    "excluded: broken config": (False, dict(raw_config="{", after=look_at_copy("broken"))),
+    "broken config, last working one approves": (True, dict(command="echo hi", raw_config="{", working_copy=FEW,
+                                                            after=approval_counted)),
+    "excluded: broken config, settings change": (False, dict(command=SETTINGS, raw_config="{", working_copy=FEW)),
+    "a working config is kept": (True, dict(config={"auto_approve_after_seconds": 77}, after=look_at_copy("working"))),
+    "the log is busy for a while": (True, dict(during=busy_log, after=approval_counted)),
     "unknown kind in the exclusion list": (False, dict(config={"auto_approve_never": ["force_pushes"]})),
     "waiting time out of range": (False, dict(config={"auto_approve_after_seconds": 5})),
     "the log can't be written": (False, dict(during=block_log)),
@@ -170,7 +223,20 @@ def tagged(name, tag):
 for name, (want, _) in CASES.items():
     approved, _, notes = results[name]
     check(name, approved == want and len(tagged(name, "AUTO")) == (1 if want else 0) and not notes, results[name])
-check("the too-long command really was too long", any("too long" in x[-1] for x in results["not checked completely"][1]))
+check("the too-long command really was too long",
+      any("too long" in x[-1] for x in results["excluded: not checked completely"][1]))
+# A question that waits must have been asked, and the log must say that it waits; the others say when they get approved.
+for name, (want, _) in CASES.items():
+    said = [x[-1] for x in tagged(name, "ASK")]
+    if "excluded: " in name:
+        check(f"asked and waiting: {name}", len(said) == 1 and "waits for your answer" in said[0], said)
+    elif want:
+        check(f"asked, with a time limit: {name}", len(said) == 1 and "approved automatically after" in said[0], said)
+for tag in ("ASK", "AUTO"):
+    line = (tagged("few exclusions: several reasons", tag) or [[""]])[0][-1]
+    check(f"{tag} line has every reason", "recursive delete" in line and "force push" in line, line)
+check("the config is copied while it works", KEPT.get("working") == 77, KEPT)
+check("a broken config is not copied", "broken" in KEPT and KEPT["broken"] is None, KEPT)
 
 # a MANUAL line corrects an AUTO line when the approval was yours after all, and only then
 for name in CASES:

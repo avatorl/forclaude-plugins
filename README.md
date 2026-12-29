@@ -30,7 +30,7 @@ Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugi
 
 **A safety net for Claude Code, and a diary of what it did.**
 
-- **The guard** looks at every shell command and file action *before* it happens. It blocks the risky ones: reading password and key files, touching folders you've marked private, deleting whole folders outside your project, wiping a disk, or committing a secret to git. It asks you first before anything that could switch it off, such as changing Claude's settings or disabling a plugin. If you don't answer some other question within a minute, it's approved for you and marked in the log; you can switch that off.
+- **The guard** looks at every shell command and file action *before* it happens. It blocks the risky ones: reading password and key files, touching folders you've marked private, deleting whole folders outside your project, wiping a disk, or committing a secret to git. It asks you first before anything that could switch it off, such as changing Claude's settings or disabling a plugin. Less serious questions are approved for you if you don't answer within a minute, and marked in the log. You choose which ones and how long it waits, or switch that off.
 - **The audit log** writes down what Claude ran, what failed, and what the guard blocked or asked about, in one file per session.
 - **`/guard-log-review`** explains in plain language what the guard blocked, which blocks were real catches and which were false alarms, and what to change.
 

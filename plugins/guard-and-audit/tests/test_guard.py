@@ -61,7 +61,7 @@ for target in (os.path.join(PLUGIN, "scripts", "guard.py"), os.path.join(PLUGIN_
     check("ask", "Edit", file_path=target)
 check("ask", "Write", cwd=os.path.join(PLUGIN_ALIAS, "scripts"), file_path="guard.py")  # relative, through the alias
 check("ask", "Edit", file_path=os.path.join(CLAUDE_ALIAS, "settings.json"))
-check("ask", "Write", file_path=os.path.join(PROJECT, ".git", "hooks", "pre-push"))
+check("ask", "Write", file_path=r"D:\SomeRepo\.git\hooks\pre-push")
 check("ask", "Edit", file_path=r"D:\SomeRepo\.git\config")
 check(None, "Read", file_path=os.path.join(PLUGIN_ALIAS, "scripts", "guard.py"))        # reading is fine
 sh("ask", f"echo x > {PLUGIN_ALIAS}/scripts/guard.py".replace("\\", "/"))
@@ -84,19 +84,129 @@ check(None, "Edit", file_path=r"D:\SomeRepo\CLAUDE.md.bak")                     
 sh(None, "git add CLAUDE.md docs/a.md 2>&1")
 sh(None, "git add .claude/CLAUDE.md && git status")
 ps(None, r"git add D:\SomeRepo\CLAUDE.md")
-sh("ask", "git add CLAUDE.md && echo x > CLAUDE.md")
-sh("ask", "git add x > CLAUDE.md")
-sh("ask", "git add CLAUDE.md $(rm CLAUDE.md)")
-sh("ask", "git rm CLAUDE.md")
-sh("ask", "git checkout -- CLAUDE.md")
-sh("ask", "git add CLAUDE.md .claude/settings.json")                                      # settings still ask
-sh("ask", "git add ~/.claude/plugins/x/CLAUDE.md")                                        # so do protected folders
+REPO = r"D:\SomeRepo"
+sh("ask", "git add CLAUDE.md && echo x > CLAUDE.md", REPO)
+sh("ask", "git add x > CLAUDE.md", REPO)
+sh("ask", "git add CLAUDE.md $(rm CLAUDE.md)", REPO)
+sh("ask", "git rm CLAUDE.md", REPO)
+sh("ask", "git checkout -- CLAUDE.md", REPO)
+sh(None, "git add CLAUDE.md .claude/settings.json", REPO)                                 # nor do settings files change
 sh("deny", "git add CLAUDE.md .env")                                                      # and secrets stay blocked
 guard.CFG_NAMES = saved_names
 # the plugin's own folder stays protected even if the config lists nothing
 guard.CFG_PATHS, saved_paths = [("exact", guard.GUARD_DIR)], guard.CFG_PATHS
 check("ask", "Edit", file_path=os.path.join(SCRIPTS, "guard.config.json"))
 guard.CFG_PATHS = saved_paths
+
+# ---- What counts as a change to Claude's settings, and what doesn't --------------------------------------------------
+# The kinds of question a call raises. Changes to Claude's settings are meant to stop a session until you answer, so
+# these cases pin down both sides: a real change must never look harmless, and harmless work must not ask.
+CHANGE, UNSURE, INSTRUCTIONS, GIT_KIND = "settings_change", "settings_unclear", "instruction_file", "git_settings"
+
+
+def kinds(expected, cmd, tool="Bash", cwd=REPO):
+    """Check which kinds of question a command raises (expected: one kind, or None for no question at all)."""
+    found = guard.findings({"tool_name": tool, "cwd": cwd, "tool_input": {"command": cmd}})
+    got = {guard.ask_kind(why) if dec == "ask" else dec for dec, why in found} - {"commit_scan"}   # REPO doesn't exist
+    if got != ({expected} if expected else set()):
+        failures.append(f"expected {expected}, got {found}: {tool} {cmd!r}")
+    else:
+        print(f"ok   {str(expected):16} {tool} {cmd[:90]!r}")
+
+
+def python(*lines):
+    """A command that hands these lines to Python."""
+    return "python - <<'EOF'\n" + "\n".join(lines) + "\nEOF"
+
+
+guard.CFG_NAMES, saved_names = ["claude.md", "skill.md"], guard.CFG_NAMES
+SET = "~/.claude/settings.json"
+OTHER = "C:/Users/x/.claude/settings.json"
+for c in (
+        # plain commands
+        f"echo x | tee {SET}", f"cp x.json {SET}", f"mv {SET} old.json", f"rm -f {SET}", f": > {SET}", f"ln -sf x {SET}",
+        f"sed -i 's/a/b/' {SET}", f"sed -i -e 's/a/b/' {SET}", f"perl -pi -e 's/a/b/' {SET}", f"curl -s https://x/y -o {SET}",
+        f"timeout 9 rm {SET}", "find ~/.claude/hooks -name '*.py' -delete", "find ~/.claude/hooks -name x -exec rm {} +",
+        "echo x > .claude/settings.json", "echo x > ~/.claude/CLAUDE.md",
+        # through variables, loops, pipes and the current folder
+        "S=~/.claude; sed -i s/a/b/ $S/settings.json", f"f={SET}; jq . $f > t && mv t $f",
+        'F="$HOME/.claude"\necho x > "$F/settings.json"', f'for f in a.txt {SET}; do sed -i s/a/b/ "$f"; done',
+        "ls ~/.claude/hooks/*.py | xargs rm", "ls ~/.claude/hooks | grep x | xargs -I{} rm {}", "rm $(ls ~/.claude/hooks/*.py)",
+        'rm "$(ls ~/.claude/hooks/a.py)"', "cd ~/.claude && sed -i s/a/b/ settings.json", "cd ~/.claude/hooks && git checkout .",
+        "git -C ~/.claude/plugins/marketplaces/x pull", f'edit() {{ sed -i s/a/b/ "$1"; }}; edit {SET}',
+        # commands inside commands and texts that are carried out
+        f"bash -c 'rm {SET}'", f'eval "rm {SET}"', f'C="rm {SET}"; eval $C', f"bash <<'EOF'\nrm {SET}\nEOF",
+        f"cat <<'EOF' | bash\nrm {SET}\nEOF", f"cat > x.sh <<'EOF'\nrm {SET}\nEOF\nbash x.sh", f"cat > n.md <<EOF\n$(rm {SET})\nEOF",
+        # not really a text: the mark is in quotes, or the text never ends
+        f"echo '<<EOF'\nrm {SET}\nEOF", f"cat > n.md <<'EOF'\ntext\n EOF\nrm {SET}\n",
+        # program code
+        python("import os", "open(os.path.expanduser('~/.claude/settings.json'), 'w').write('{}')"),
+        python("import os", "H = os.path.expanduser('~/.claude')", "p = os.path.join(H, 'settings.json')", "with open(p, 'w') as f: f.write('x')"),
+        python("def sub(p, a, b):", "    s = open(p).read(); open(p, 'w').write(s.replace(a, b))", "sub('C:/x/a.md', 'a', 'b')", f"sub('{OTHER}', 'a', 'b')"),
+        python("from pathlib import Path", "p = Path.home() / '.claude/settings.json'", "p.write_text('x')"),
+        python("import shutil", f"shutil.copy('a.json', '{OTHER}')"),
+        python("import json", f"for p in ['a.json', '{OTHER}']:", "    json.dump({}, open(p, 'w'))"),
+        f"python - {SET} <<'EOF'\nimport sys\np = sys.argv[1]\nopen(p, 'w').write('x')\nEOF",
+        f"cat > fix.py <<'EOF'\nopen('{OTHER}', 'w').write('x')\nEOF\npython fix.py",
+        "node -e \"require('fs').writeFileSync(process.env.USERPROFILE + '/.claude/settings.json', '{}')\""):
+    kinds(CHANGE, c)
+for c in (
+        '$p = "$HOME\\.claude\\settings.json"; (Get-Content $p) -replace \'a\',\'b\' | Set-Content $p',
+        r"Set-Content -NoNewline ~\.claude\settings.json $t", r"Copy-Item a.json ~\.claude\settings.json -ErrorAction Stop",
+        r"Copy-Item -Path a.json -Destination ~\.claude\settings.json", r"Get-ChildItem ~\.claude\hooks | Remove-Item -Force",
+        r"Get-ChildItem ~\.claude\hooks | ForEach-Object { Remove-Item $_.FullName }", r"'x' | Out-File -FilePath:$HOME\.claude\settings.json",
+        r"foreach ($f in 'a', '~\.claude\settings.json') { Set-Content $f 'x' }", '[IO.File]::WriteAllText("$HOME\\.claude\\settings.json", $t)',
+        r"$d = Join-Path $HOME '.claude'; Remove-Item (Join-Path $d 'settings.json')", r"iwr https://x/y -OutFile ~\.claude\hooks\a.py",
+        'powershell -c "Set-Content ~/.claude/settings.json x"', r"if (Test-Path x) { Move-Item ~\.claude\settings.json y }"):
+    kinds(CHANGE, c, "PowerShell")
+# reading, copying away, mentioning in a text: no question
+for c in (
+        f"cp {SET} backup.json", f"cat {SET} > copy.json", f"jq .model {SET} | tee model.txt", f"S={SET}; cat $S; echo done > log.txt",
+        f"sed -n 1,20p {SET}", f"python -m json.tool {SET} > /dev/null && echo ok", "ls ~/.claude/hooks | xargs cat", "tar czf b.tgz ~/.claude/hooks",
+        "cat > n.md <<'EOF'\nEdit ~/.claude/settings.json, then rm ~/.claude/hooks/x.py. It's CLAUDE.md that counts.\nEOF",
+        "git commit -m 'Explain ~/.claude/settings.json and CLAUDE.md'", "git commit -F - <<'EOF'\nrm ~/.claude/settings.json\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nIt's about ~/.claude/settings.json (and `rm`)\nEOF\n)\"", "gh pr create --body 'rm ~/.claude/settings.json'",
+        "echo 'rm ~/.claude/settings.json' >> notes.txt", "grep -rn '.claude/settings' src | head", "sed -i 's#.claude/settings#x#' README.md",
+        "echo x > docs/claude-hooks-notes.md", "claude plugin disable --help", "echo 'claude plugin disable x' > n.txt",
+        "git commit -m 'explain git push --force'", "echo x > %TEMP%/a/.claude/settings.json",
+        python("import json", f"print(json.load(open('{OTHER}'))['model'])"),
+        python("import json", f"d = json.load(open('{OTHER}'))", "open('report.md', 'w').write(str(d))"),
+        python("p = 'README.md'", "s = open(p).read()", "open(p, 'w').write(s.replace('x', 'see ~/.claude/settings.json and CLAUDE.md'))")):
+    kinds(None, c)
+for c in (
+        r"$j = Get-Content ~\.claude\settings.json -Raw | ConvertFrom-Json; Set-Content D:\x\r.txt $j.model",
+        r"Set-Content D:\x\n.md 'see ~\.claude\settings.json for it'", 'if(Test-Path "$HOME\\.claude.json"){Get-Content "$HOME\\.claude.json" -Raw}',
+        "@'\nrm ~/.claude/settings.json\n'@ | Set-Content D:\\x\\n.md", r"[IO.File]::ReadAllText('C:\x\.claude\settings.json').Length"):
+    kinds(None, c, "PowerShell")
+# the guard can't tell: a program it doesn't know gets the file
+for c in (f"mytool --fix {SET}", f"python fix.py {SET}", python("import subprocess", f"subprocess.run(['x', '{OTHER}'])")):
+    kinds(UNSURE, c)
+# documentation in Claude's folders is not config, but the files next to it are
+kinds(None, "sed -i s/a/b/ ~/.claude/hooks/README.md")
+kinds(None, "cp README.md ~/.claude/hooks/README.md")
+kinds(CHANGE, "cp README.md guard.py ~/.claude/hooks/")
+kinds(CHANGE, "rm ~/.claude/hooks/README.md ~/.claude/hooks/guard.py")
+kinds(CHANGE, "mv ~/.claude/hooks/README.md ~/.claude/hooks/guard.py")
+kinds(INSTRUCTIONS, "echo x > CLAUDE.md")
+kinds(INSTRUCTIONS, "sed -i s/a/b/ ~/.claude/skills/x/SKILL.md")
+kinds(GIT_KIND, "echo x > .git/hooks/pre-push")
+kinds(GIT_KIND, "rm ~/.gitconfig")
+kinds("plugin_disable", "cd x && claude plugin uninstall a@b")
+kinds("force_push", "git push -f origin main")
+guard.CFG_NAMES = saved_names
+
+# ---- Variables in folder deletes -------------------------------------------------------------------------------------
+SCRATCH = guard.CLAUDE_TEMP + "/s/1/scratchpad"
+USER = "/c/Users/someone"
+kinds(None, f'S="{SCRATCH}"; rm -rf "$S/demo"')
+kinds(None, f'S={SCRATCH}; cd "$S" && rm -rf demo')
+kinds(None, f'S={SCRATCH}; for d in a b; do rm -rf "$S/$d"; done')
+kinds(None, 'T=$(mktemp -d) && cp a "$T/" && rm -rf "$T"')
+kinds("recursive_delete", f'S={USER}; rm -rf "$S/Documents"')                              # known, but a variable: asks
+kinds("recursive_delete", f"S={USER}; cd $S; rm -rf Documents")
+kinds("recursive_delete", 'S=/c/x; S=/c/y; rm -rf "$S/z"')                                  # two values: not known
+kinds("recursive_delete", "rm -rf $APPDATA/x")
+sh("deny", f'S=/c/x; rm -rf {USER} "$S"')                                                  # a plain path still blocks
 
 # ---- 2. Secret paths -------------------------------------------------------------------------------------------------
 for c in ("cat .env.production.local", "cat .pgpass", "cat .config/gh/hosts.yml", "cat signing.jks",

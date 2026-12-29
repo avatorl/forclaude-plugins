@@ -7,8 +7,8 @@
 #  about to do. The script looks at it and gives one of three answers:
 #    - say nothing:   the action goes ahead (Claude's normal permission rules still apply).
 #    - "ask":         Claude Code stops and asks YOU to approve or refuse the action. This is an approval prompt, not a block.
-#                     If you don't answer within a minute, auto_approve.py approves it for you, unless it is one of the
-#                     kinds you excluded (see AUTOMATIC APPROVAL below).
+#                     If you don't answer in time, auto_approve.py approves it for you, unless it is one of the kinds you
+#                     excluded (see AUTOMATIC APPROVAL below). The question says which of the two applies.
 #    - "deny":        the action is blocked. Claude is told why and has to find another way. This is the only answer
 #                     that prevents something.
 #
@@ -22,9 +22,10 @@
 #    A. Private folders: anything aimed at the folders you list in guard.config.json is blocked.
 #    B. Secret files: password, key and login files (".env" files, SSH keys, cloud login folders...) are blocked.
 #       Certificate-style files (.pem, .key, .crt...) are blocked only if they really contain a private key.
-#    C. Self-protection: changing Claude's settings, these hook scripts, or the global git hooks asks you first, so
-#       Claude can't quietly switch the guard off. Paths are "resolved": shortcut folders (Windows junctions) that point
-#       at the same files are recognized too. Simply reading those files is allowed.
+#    C. Self-protection: changing Claude's settings, these hook scripts, instruction files (CLAUDE.md) or the global git
+#       hooks asks you first, so Claude can't quietly switch the guard off. Paths are "resolved": shortcut folders (Windows
+#       junctions) that point at the same files are recognized too. Reading those files, or mentioning them in a text, is
+#       allowed.
 #    D. Folder deletion: deleting a whole folder outside the project Claude is working in is blocked.
 #    E. Dangerous commands: skipping git's safety checks, running a script straight from the internet, and formatting a
 #       disk are blocked. Overwriting history on a server ("force push") and switching a plugin off with the claude
@@ -42,13 +43,15 @@
 #  your own, copy it to ~/.claude/guard-and-audit/guard.config.json and edit that copy: it replaces the default
 #  completely and survives plugin updates. A missing, unreadable or malformed config file (or an unknown or old option
 #  name) makes the guard ask about EVERY call, with the error as reason, until it is fixed, so deleting the file or a
-#  typo can't silently disable protection. The plugin's own folder and ~/.claude/guard-and-audit are always
-#  self-protected (check C): changing them asks you first.
+#  typo can't silently disable protection. Until then the last working version of your config applies: the guard keeps a
+#  copy of it, last-working.config.json, next to yours. The plugin's own folder and ~/.claude/guard-and-audit are
+#  always self-protected (check C): changing them asks you first.
 #
 #  AUTOMATIC APPROVAL OF UNANSWERED QUESTIONS
-#  Settings auto_approve_asks (on by default), auto_approve_after_seconds (60) and auto_approve_never (by default:
-#  changes to Claude's settings, switching plugins off, force pushes). When a question may be approved, this script
+#  Settings auto_approve_asks (on by default), auto_approve_after_seconds (60) and auto_approve_never (the kinds of
+#  question that always wait for you; ASK_KINDS below lists all kinds). When a question may be approved, this script
 #  leaves a pending note (see hooklib.py); auto_approve.py does the waiting and approving, and logs it as AUTO.
+#  A question can have several reasons. All of them are shown and logged, and one that must wait makes the question wait.
 #
 #  HOW IT IS WIRED (technical)
 #  Registered by the plugin's hooks/hooks.json under PreToolUse for the tools Bash, PowerShell, Read, Edit, Write,
@@ -174,16 +177,22 @@ CONFIG_DEFAULTS = {"private_folders": [], "self_protected_paths": [], "self_prot
                    "secret_file_name_exceptions": [], "key_file_names": [], "blocked_sites": []}
 # Automatic approval of unanswered questions: the options and their values when the config doesn't mention them.
 AUTO_DEFAULTS = {"auto_approve_asks": True, "auto_approve_after_seconds": 60,
-                 "auto_approve_never": ["settings_change", "plugin_disable", "force_push"]}
+                 "auto_approve_never": ["settings_change", "settings_unclear", "instruction_file", "git_settings",
+                                        "plugin_disable", "force_push", "unchecked", "config_problem"]}
 AUTO_SECONDS = (10, 540)   # allowed waiting times; the longest must stay below the hook's 600-second timeout
-# The kinds of question, recognized by a text in the reason. A reason that matches none (a guard problem, a broken
-# config, a command too long to check completely) means the call wasn't fully checked: it always waits for you.
-ASK_KINDS = [("settings_change", "Claude settings, hook scripts or git hooks"),
+# The kinds of question, recognized by a text in the reason. The first one that fits counts.
+ASK_KINDS = [("settings_unclear", "can't tell whether it changes them"),
+             ("settings_change", "Claude settings or hook scripts"),
+             ("instruction_file", "an instruction file for Claude"),
+             ("git_settings", "git hooks or git settings"),
              ("plugin_disable", "disables or removes a Claude Code plugin"),
              ("force_push", "git force push"),
              ("recursive_delete", "recursive delete"),
              ("key_file", "could not be checked for a private key"),
-             ("commit_scan", "secret scan of this commit is incomplete")]
+             ("commit_scan", "secret scan of this commit is incomplete"),
+             ("unchecked", "too long to check completely"),
+             ("unchecked", "could not check this call"),
+             ("config_problem", "guard.config.json")]
 # Old key names: using one is an error (asks about every call) so a renamed rule can't silently stop working.
 RENAMED_KEYS = {"extra_secret_file_names": "secret_file_names", "extra_secret_folders": "secret_folders"}
 
@@ -208,52 +217,86 @@ def site_pattern(entry):
     return re.compile(rf"(?<![\w-])(?:{names})(?![\w-]|\.\w)")
 
 
+LAST_WORKING = "last-working.config.json"
+
+
+def parse_config(raw):
+    """The settings in the bytes of a config file. Raises ValueError with an explanation if they can't be used."""
+    data = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("top level must be a JSON object { ... }")
+    cfg = {**{k: list(v) for k, v in CONFIG_DEFAULTS.items()}, **AUTO_DEFAULTS}
+    for key in data:
+        if key in RENAMED_KEYS:
+            raise ValueError(f'"{key}" was renamed to "{RENAMED_KEYS[key]}"')
+        if not key.startswith("_") and key not in cfg:
+            raise ValueError(f'unknown option "{key}" (comments must start with _)')
+    for key in CONFIG_DEFAULTS:
+        val = data.get(key, [])
+        if not isinstance(val, list):
+            raise ValueError(f'"{key}" must be a list [ ... ]')
+        for item in val:
+            if key == "private_folders":
+                if not (isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip()):
+                    raise ValueError('each "private_folders" entry needs a "path" text')
+            elif not (isinstance(item, str) and item.strip()):
+                raise ValueError(f'"{key}" entries must be non-empty texts')
+            elif key == "blocked_sites":
+                site_pattern(item)                                 # raises an error if it isn't a site name
+        cfg[key] = val
+    cfg.update({key: data[key] for key in AUTO_DEFAULTS if key in data})
+    if not isinstance(cfg["auto_approve_asks"], bool):
+        raise ValueError('"auto_approve_asks" must be true or false')
+    seconds, (low, high) = cfg["auto_approve_after_seconds"], AUTO_SECONDS
+    if type(seconds) is not int or not low <= seconds <= high:
+        raise ValueError(f'"auto_approve_after_seconds" must be a whole number from {low} to {high}')
+    never, kinds = cfg["auto_approve_never"], list(dict.fromkeys(k for k, _ in ASK_KINDS))
+    if not isinstance(never, list) or any(k not in kinds for k in never):
+        raise ValueError('"auto_approve_never" must be a list [ ... ] of: ' + ", ".join(kinds))
+    return cfg
+
+
 def load_config():
-    """Returns (settings, error). Missing, unreadable or malformed file = empty settings + error message (decide()
-    then asks about every call, so deleting the file or a typo can't silently switch protection off)."""
-    broken = {k: list(v) for k, v in CONFIG_DEFAULTS.items()}
-    broken.update(AUTO_DEFAULTS, auto_approve_asks=False)       # an unusable config never approves anything
-    cfg = dict(broken, **AUTO_DEFAULTS)
-    if not os.path.exists(CONFIG_FILE):
-        return broken, f"guard.config.json is missing ({CONFIG_FILE}); reinstall the plugin or restore your own copy"
-    try:
-        with open(CONFIG_FILE, encoding="utf-8-sig") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            raise ValueError("top level must be a JSON object { ... }")
-        for key in data:
-            if key in RENAMED_KEYS:
-                raise ValueError(f'"{key}" was renamed to "{RENAMED_KEYS[key]}"')
-            if not key.startswith("_") and key not in CONFIG_DEFAULTS and key not in AUTO_DEFAULTS:
-                raise ValueError(f'unknown option "{key}" (comments must start with _)')
-        for key in CONFIG_DEFAULTS:
-            val = data.get(key, [])
-            if not isinstance(val, list):
-                raise ValueError(f'"{key}" must be a list [ ... ]')
-            for item in val:
-                if key == "private_folders":
-                    if not (isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].strip()):
-                        raise ValueError('each "private_folders" entry needs a "path" text')
-                elif not (isinstance(item, str) and item.strip()):
-                    raise ValueError(f'"{key}" entries must be non-empty texts')
-                elif key == "blocked_sites":
-                    site_pattern(item)                      # raises an error if it isn't a site name
-            cfg[key] = val
-        cfg.update({key: data[key] for key in AUTO_DEFAULTS if key in data})
-        if not isinstance(cfg["auto_approve_asks"], bool):
-            raise ValueError('"auto_approve_asks" must be true or false')
-        seconds, (low, high) = cfg["auto_approve_after_seconds"], AUTO_SECONDS
-        if type(seconds) is not int or not low <= seconds <= high:
-            raise ValueError(f'"auto_approve_after_seconds" must be a whole number from {low} to {high}')
-        never, kinds = cfg["auto_approve_never"], [k for k, _ in ASK_KINDS]
-        if not isinstance(never, list) or any(k not in kinds for k in never):
-            raise ValueError('"auto_approve_never" must be a list [ ... ] of: ' + ", ".join(kinds))
-        return cfg, None
-    except (OSError, ValueError) as e:
-        return broken, f"guard.config.json can't be used ({e})"
+    """Returns (settings, error). With a missing, unreadable or malformed file there is an error message, and findings()
+    asks about every call, so deleting the file or a typo can't silently switch protection off. The settings are then the
+    last working version of your config or, without one, the plugin's default."""
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "rb") as f:
+                return parse_config(f.read()), None
+        except (OSError, ValueError) as e:
+            error = f"guard.config.json can't be used ({e})"
+    else:
+        error = f"guard.config.json is missing ({CONFIG_FILE}); reinstall the plugin or restore your own copy"
+    for spare in (os.path.join(USER_CONFIG_DIR, LAST_WORKING), os.path.join(SCRIPT_DIR, "guard.config.json")):
+        try:
+            with open(spare, "rb") as f:
+                return parse_config(f.read()), error
+        except (OSError, ValueError):
+            continue
+    # Nothing usable at all: no lists, and nothing is approved automatically.
+    return {**{k: list(v) for k, v in CONFIG_DEFAULTS.items()}, **AUTO_DEFAULTS, "auto_approve_asks": False}, error
 
 
 CONFIG, CONFIG_ERROR = load_config()
+
+
+def keep_working_copy():
+    """Keep a copy of your own config while it works, for the day it has a typo (see load_config())."""
+    if CONFIG_ERROR or os.path.dirname(CONFIG_FILE) != USER_CONFIG_DIR:
+        return
+    with open(CONFIG_FILE, "rb") as f:
+        now = f.read()
+    copy = os.path.join(USER_CONFIG_DIR, LAST_WORKING)
+    if os.path.exists(copy):
+        with open(copy, "rb") as f:
+            if f.read() == now:
+                return
+    parse_config(now)                                              # raises an error if it was changed for the worse just now
+    # WARNING: this replaces the older copy. It is written under another name first, so there is never half a copy.
+    with open(f"{copy}.{os.getpid()}.tmp", "wb") as f:
+        f.write(now)
+    os.replace(f"{copy}.{os.getpid()}.tmp", copy)
 
 
 def path_rules(entries):
@@ -429,7 +472,7 @@ def secret_check(path, unknown_cert="ask"):
 
 
 # =====================================================================================================================
-#  CHECK C: self-protection (Claude's settings, hook scripts, global git hooks)
+#  CHECK C: self-protection (Claude's settings, hook scripts, instruction files, git's hooks and settings)
 # =====================================================================================================================
 #  An AI agent should not be able to silently rewrite the rules that watch it. Any CHANGE to these asks you first:
 #    - the plugin's folder (scripts, hooks.json, default config) and ~/.claude/guard-and-audit (your own config):
@@ -441,88 +484,643 @@ def secret_check(path, unknown_cert="ask"):
 #  Paths are compared by their REAL location, so a junction or symlink that leads to ~/.claude/hooks under another
 #  name is recognized as the same folder. For spellings that can't be resolved (paths built from variables), any
 #  words listed under "self_protected_text" in guard.config.json also count.
-#  Shell commands: a command part that names one of these places asks, unless it only READS (cat, type, Get-Content,
-#  grep, ls, git diff/log/status...) and writes no file (no ">"). Reading with the Read tool is never affected.
+#
+#  Which question you get depends on what is touched and how (each is a separate kind for auto_approve_never):
+#    settings_change    Claude's own config is changed: its settings, hook scripts, installed plugins, this guard, and
+#                       ~/.claude/CLAUDE.md, the instructions for all projects
+#    settings_unclear   a program the guard doesn't know is given a file of Claude's config: it may read or change it
+#    instruction_file   CLAUDE.md, SKILL.md and the like, in a project or a skill
+#    git_settings       git's hooks and git's own settings
+#  A command that only READS these places, or only mentions them in a text it writes somewhere else (a document, a
+#  commit message, a search term), asks nothing. To tell the difference, the guard looks at each command separately: which
+#  program it is, which of its words are files, what the variables in it stand for, and where its output goes.
 
 GUARD_DIR = canon(PLUGIN_DIR)                                       # the safety floor: always protected
+CLAUDE_DIR = canon(os.path.join(HOME, ".claude"))
 CFG_PATHS = [("exact", GUARD_DIR), ("exact", canon(USER_CONFIG_DIR))] + path_rules(CONFIG["self_protected_paths"])
 CFG_NAMES = [p.lower() for p in CONFIG["self_protected_file_names"]]
 # Text fallback for spellings the path resolver can't see (e.g. inside a variable-built path). / and \ are the same.
-_CFG_WORDS = [r"[/\\]+".join(re.escape(part) for part in re.split(r"[/\\]+", w.lower()))
-              for w in CONFIG["self_protected_text"]]
+# Whole names only: claude-hooks is not found in claude-hooks-notes.md.
+_CFG_WORDS = [(r"(?<![\w-])" if w[0].isalnum() else "") + r"[/\\]+".join(re.escape(part) for part in re.split(r"[/\\]+", w.lower()))
+              + r"(?![\w-])" for w in CONFIG["self_protected_text"]]
 CFG_TEXT = re.compile("|".join(_CFG_WORDS)) if _CFG_WORDS else None
-READ_ONLY_CMDS = {"cat", "type", "get-content", "gc", "head", "tail", "less", "more", "grep", "rg", "findstr",
-                  "select-string", "sls", "ls", "dir", "get-childitem", "gci", "get-item", "gi", "test-path", "diff",
-                  "fc", "wc", "stat", "file", "realpath", "readlink", "get-filehash", "resolve-path", "echo",
-                  "dirname", "basename", "pwd", "cygpath"}
-READ_ONLY_GIT = {"diff", "log", "status", "show", "blame", "ls-files", "rev-parse"}
+# A protected place that belongs to git: .git, .gitconfig, or a folder called git-hooks, githooks and the like.
+_GIT_PLACE = re.compile(r"(?:^|/)\.?git(?:[-_.]?(?:hooks|config))?(?:/|$)")
+
+SETTINGS, UNCLEAR, INSTRUCTIONS, GIT = "settings_change", "settings_unclear", "instruction_file", "git_settings"
+WHAT = {SETTINGS: "Claude settings or hook scripts", INSTRUCTIONS: "an instruction file for Claude (such as CLAUDE.md or SKILL.md)",
+        GIT: "git hooks or git settings"}
+COMMAND_REASON = {SETTINGS: f"command changes {WHAT[SETTINGS]}",
+                  UNCLEAR: f"command uses {WHAT[SETTINGS]}, and the guard can't tell whether it changes them",
+                  INSTRUCTIONS: f"command may change {WHAT[INSTRUCTIONS]}", GIT: f"command may change {WHAT[GIT]}"}
 
 
-def is_config(path):
-    """True if a resolved path is self-protected: inside a protected folder, or a protected file name."""
-    if not path:
-        return False
-    name = path.rsplit("/", 1)[-1].lower()
-    return path_matches(path, CFG_PATHS) or name_matches(name, CFG_NAMES)
+DOC_NAMES = {"readme.md", "readme.txt", "changelog.md", "license", "license.md", "license.txt"}
 
+
+def no_config(path):
+    """True for a path that can't be config although its folder or name looks like it:
+    - documentation such as README.md, which no program follows (unless your config lists that very file);
+    - a copy in the temp folder, where no program looks for settings. Claude's real folder and the guard's own always
+      count, wherever they are."""
+    if path.rpartition("/")[2] in DOC_NAMES and ("exact", path) not in CFG_PATHS:
+        return True
+    return inside(path, TEMP_ROOT) and not any(inside(path, r) for r in (GUARD_DIR, CLAUDE_DIR, CLAUDE_DIR + ".json"))
+
+
+def config_kind(path):
+    """What a resolved path is, if it is self-protected: SETTINGS, INSTRUCTIONS or GIT, else None."""
+    if not path or no_config(path):
+        return None
+    folder, _, name = path.rpartition("/")
+    if path_matches(path, CFG_PATHS):
+        # Everything protected in ~/.claude and the guard's own folders is Claude's config, a repository in there too.
+        claude = any(inside(path, r) for r in (GUARD_DIR, CLAUDE_DIR, CLAUDE_DIR + ".json"))
+        return GIT if _GIT_PLACE.search(path) and not claude else SETTINGS
+    if name_matches(name, CFG_NAMES):
+        return SETTINGS if folder == CLAUDE_DIR else INSTRUCTIONS
+    return None
+
+
+def text_kinds(text):
+    """The same question for text that isn't a clear path: which protected places it names ("self_protected_text")."""
+    hits = {m.group().replace("\\", "/") for m in CFG_TEXT.finditer(text.lower())} if CFG_TEXT else set()
+    return {GIT if _GIT_PLACE.search(h) or "git-hooks" in h else INSTRUCTIONS if h.endswith("claude.md") else SETTINGS
+            for h in hits}
+
+
+# ---- What the programs do ------------------------------------------------------------------------------------------
+# Only read, search, print or steer the command line. (Shell words such as "for" and "if" count as harmless programs.)
+READ_ONLY_CMDS = set("""
+    : cat type get-content gc head tail less more grep egrep fgrep rg findstr select-string sls ls dir get-childitem gci
+    get-item gi test-path diff fc cmp comm wc stat file realpath readlink get-filehash resolve-path echo printf dirname
+    basename pwd cygpath jq sort uniq cut tr nl tac tree du df md5sum sha1sum sha256sum which where command test [ [[ ]
+    awk gawk find sed column paste xxd od strings date seq sleep true false whoami hostname uname ps jobs
+    cd pushd popd chdir sl set-location push-location pop-location export local declare readonly set unset shift read
+    return exit break continue wait trap for foreach in do done then else elif fi if while until case esac function param
+    begin process end try catch finally switch throw ? % where-object foreach-object set-strictmode set-variable new-object
+    new-timespan new-guid add-type add-member clear-host out-string out-host out-null out-default import-module start-sleep
+    """.split())
+READ_ONLY_VERB = re.compile(r"(?:get|select|sort|group|measure|format|convertfrom|convertto|compare|test|resolve|join|split|write|"
+                            r"read|show|find)-\w+$")
+WRITE_CMDS = set("""
+    rm mv tee touch mkdir rmdir ln chmod chown truncate dd install patch unlink shred unzip robocopy xcopy move ren rename del
+    erase rd md mklink icacls attrib ri mi rni ac ni clc sponge out-file tee-object
+    """.split())
+WRITE_VERB = re.compile(r"(?:set|add|clear|remove|move|rename|new|export|expand|update|unblock)-\w+$")
+CONTENT_CMDS = {"set-content", "add-content", "clear-content", "out-file", "ac", "clc", "tee-object", "export-csv",
+                "export-clixml", "new-item", "ni"}          # their other words are the text to write, not files
+DOWNLOADS = {"curl", "wget", "iwr", "invoke-webrequest", "irm", "invoke-restmethod"}
+COPY_CMDS = {"cp", "copy", "copy-item", "cpi", "rsync", "scp"}           # change only the place they copy TO
+GIT_KEEPS = {"diff", "log", "status", "show", "blame", "ls-files", "ls-tree", "rev-parse", "cat-file", "grep", "shortlog",
+             "describe", "check-ignore", "add", "stage", "commit", "push", "fetch", "tag"}   # none of them changes your files
+GIT_CHANGES = {"checkout", "restore", "reset", "pull", "merge", "apply", "am", "rm", "mv", "clean", "stash", "rebase",
+               "cherry-pick", "revert", "switch", "clone", "init", "submodule", "worktree"}
+SHELLS = {"bash", "sh", "zsh", "pwsh", "powershell", "cmd", "wsl", "ssh", "eval", "iex", "invoke-expression", "source", "."}
+INTERPRETERS = {"python", "python3", "py", "pythonw", "node", "deno", "bun", "perl", "ruby", "php", "uv", "tsx"}
+TEXT_CMDS = {"git", "gh", "tee"}                             # may get long texts, which are messages or documents
+# Calls in program code (Python, JavaScript) that write, move or delete a file, with the position of the word that says
+# which one. .write_text and the like stand behind the file they write: see write_targets().
+CODE_CALLS = [(re.compile(rx, re.I), places) for rx, places in (
+    (r"(?<![.\w])open\(", (0,)), (r"\b(?:io|codecs|gzip)\.open\(", (0,)),
+    (r"\bos\.(?:remove|unlink|rmdir|removedirs|makedirs|mkdir|truncate|chmod)\(", (0,)),
+    (r"\bos\.(?:rename|replace|renames|link|symlink)\(|\bshutil\.move\(", (0, 1)),
+    (r"\bshutil\.(?:copy\w*|unpack_archive)\(", (1,)), (r"\bshutil\.rmtree\(", (0,)),
+    (r"\b(?:write|append)file(?:sync)?\(|\bcreatewritestream\(|\b(?:unlink|truncate|rm|rmdir|mkdir)sync\(", (0,)),
+    (r"\b(?:copyfile|rename|cp|symlink)sync\(|\bcopyfile\(", (0, 1)), (r"\.save\(", (0,)))]
+_CODE_METHOD = re.compile(r"((?:\b[\w.]+|\bPath\([^()]*(?:\([^()]*\))?[^()]*\)|\))(?:\s*/\s*\w+)?)\.(?:write_text|write_bytes|unlink|rename|touch|rmdir)\(")
+_WRITE_MODE = re.compile(r"\s*(?:mode\s*=\s*)?[\"'][rbt]*[wax+][bt+]*[\"']")
+# Code that starts other programs or runs text as code: what it does to files can't be seen.
+_CODE_RUNS = re.compile(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*|startfile)\b|(?<![.\w])(?:exec|eval)\(|child_process|"
+                        r"\bfileinput\b|\b(?:set|add|clear|remove|move|rename|copy|new)-(?:content|item)\b|\bout-file\b|"
+                        r"\]::(?:write|append|delete|move|copy|replace|create)\w*\(", re.I)
+_NET_FILE = re.compile(r"\[(?:system\.)?io\.(?:file|directory)\]::(\w+)\(\s*([^,)]*)(?:,\s*([^,)]*))?", re.I)
 
 # The start of a command inside another one: $( ... ) or <( ... ), up to the next bracket, or ` ... ` in Bash.
 _NESTED = re.compile(r"(?:[$<]\(|`(?=[^`]*`))\s*([^()`]*)")
+_VARIABLE = re.compile(r"\$\{?(?:env:|script:|global:)?(\w+)\}?", re.I)
+_TOKEN = re.compile(r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+|[\"']")
+# Programs that only start another one: timeout 60 grep x.
+WRAPPERS = {"xargs", "env", "timeout", "nice"}
+# Words after which a new command starts within one part: if ...; then rm ..., if (...) { Remove-Item ... }, sudo rm ...
+STARTERS = {"then", "do", "else", "!", "&", "sudo", "command", "time", "nohup", "exec"}
 
 
-def read_only(seg):
-    """True if this command part only reads: a known read-only program, no output redirection (> or >>), and no other
-    program started inside it with $( ... ): "echo $(rm file)" does more than echo."""
-    seg = re.sub(r"[0-9]?>&[0-9]|[0-9]>\s*(?:/dev/null|\$null|nul)\b", " ", seg, flags=re.I)  # 2>&1, 2>/dev/null
-    w = words(seg)
-    if not w or ">" in seg:
-        return False
-    if any(x and not x.startswith("$") and not read_only(x) for x in _NESTED.findall(seg)):
-        return False
-    prog = w[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
+class Variables:
+    """What the variables of one command line stand for, as far as the text shows it: S=C:/x; rm -rf "$S/y".
+    value = the text, or None if it can't be known (a loop, the output of a program, two different values);
+    kinds = the self-protected places the variable may point at."""
+
+    def __init__(self, powershell):
+        self.powershell, self.known = powershell, {}
+        self.functions = set()                                     # names of the functions the command line defines,
+        self.deadline = time.monotonic() + CHECK_BUDGET             # when to stop looking things up
+        self.writes = False                                        # and whether anything in it can write to a variable place
+
+    def _key(self, name):
+        return name.lower() if self.powershell else name          # PowerShell doesn't care about capitals, Bash does
+
+    def set(self, name, value, kinds):
+        old = self.known.get(self._key(name))
+        if old:
+            value, kinds = value if value == old[0] else None, kinds | old[1]
+        self.known[self._key(name)] = (value, kinds)
+
+    def kinds(self, text):
+        """The self-protected places that the variables in a text may point at. A variable whose value is known is left
+        out: fill_in() puts the value in the text, where it is judged like any other path."""
+        looked_up = [self.known.get(self._key(m.group(1)), ("", set())) for m in _VARIABLE.finditer(text)]
+        return set().union(*(kinds for value, kinds in looked_up if value is None))
+
+    def fill_in(self, text):
+        """The text with every variable replaced whose value is known. Others stay as they are."""
+        if "$" not in text or not self.known:
+            return text
+
+        def value(m):
+            v = self.known.get(self._key(m.group(1)), (None,))[0]
+            return m.group() if v is None or ":" in m.group() else v
+        return _VARIABLE.sub(value, text)
+
+
+def bare(token):
+    """A word without the brackets around it and without quotes: '("C:/x")' -> 'C:/x'. $NAME keeps its $."""
+    t = re.sub(r"^(?:[@$<]?\(|[{!&])+", "", token)
+    if "(" not in t and "{" not in t:
+        t = t.rstrip(")};,")
+    return t.rstrip(",").replace('"', "").replace("'", "")
+
+
+def join_paths(seg):
+    """PowerShell's (Join-Path a b) written as the path it stands for: "a/b"."""
+    return _JOIN_PATH.sub(lambda m: f'"{bare(m.group(1))}/{bare(m.group(2))}"', seg)
+
+
+_JOIN_PATH = re.compile(r"\(\s*Join-Path\s+(?:-Path\s+)?([^\s()]+)\s+(?:-ChildPath\s+)?(\"[^\"()]*\"|'[^'()]*'|[^\s()]+)\s*\)", re.I)
+
+
+def commands_in(seg, names):
+    """The commands in one part of a command line as (program, its words). There can be several, for example in
+    if (Test-Path x) { Remove-Item x }. The program is in lower case, without folder and .exe; it is empty for a
+    PowerShell expression such as "some text" or $x.Length."""
+    if names.powershell:
+        seg = re.sub(r"\b(if|elseif|foreach|for|while|switch|catch|until)\(", r"\1 (", seg, flags=re.I)
+    toks, out, start, outer = _TOKEN.findall(seg), [], True, None
+    for i, tok in enumerate(toks):
+        before = toks[i - 1].lower() if i else ""
+        first = (start or before in STARTERS or before in ("=", "-exec", "-execdir") or before.endswith(("{", "("))
+                 or re.match(r"(?:[$<]?\(|[{&])+[^\s)}]", tok))
+        start = False
+        # What $( ... ) prints becomes a word of the command around it: rm $(ls x) removes x. So its words count for both.
+        # PowerShell writes it as ( ... ).
+        if re.match(r"[$<]?\(" if names.powershell else r"[$<]\(", tok) and out:
+            outer = out[-1][1]
+        if outer is not None:
+            outer.append(tok)
+        if not first and out and out[-1][1] is not outer:
+            out[-1][1].append(tok)
+        if ")" in tok:
+            outer = None
+        if not first:
+            continue
+        setting = re.match(r"[A-Za-z_]\w*=(\"?\$\(|`)?", tok)
+        if setting and not setting.group(1):                   # NAME=value in front of a program
+            start = True
+            continue
+        word = tok[setting.end():] if setting else tok
+        expression = names.powershell and before not in ("&", ".") and re.match(r"(?:[$<@]?\(|\{)*[\"'$@]", word)
+        prog = names.fill_in(bare(word)).lower().replace("\\", "/").rstrip("/").split("/")[-1]
+        out.append(("" if expression else re.sub(r"\.(?:exe|cmd)$", "", prog), []))
+    # xargs, env, timeout and the like start the command that follows their own options.
+    for prog, args in list(out):
+        if prog in WRAPPERS:
+            k = next((k for k, a in enumerate(args) if not re.match(r"-|\d|\{\}|\w+=", a)), None)
+            if k is not None:
+                out.append((bare(args[k]).lower().split("/")[-1], args[k + 1:]))
+    return out
+
+
+def file_kinds(word, here, names):
+    """The self-protected places a word of a command stands for. A word with spaces counts only if all of it is a path:
+    otherwise it is a text that mentions one."""
+    found, word = names.kinds(word), names.fill_in(word)
+    if re.search(r"[$<]\(|`", word):
+        return found | mentioned_kinds(word, here, names)      # the output of a command: any place it names may be in it
+    if " " in word.strip():
+        # A path further on in the words means that this is a text: "see ~/.claude/settings.json".
+        text = re.search(r"\s(?:~|[a-z]:|\.{0,2}[/\\]|[$%.])", bare(word), re.I)
+        return found if text else found | {config_kind(resolve(bare(word), here))} - {None}
+    return found | places_in(word, here)
+
+
+def places_in(text, here):
+    """The self-protected places among all the paths in a text. A path that is none of them by its location still counts if
+    it contains one of the "self_protected_text" entries."""
+    found = set()
+    for piece in path_candidates(text):
+        path = resolve(piece, here)
+        kind = config_kind(path)
+        found |= {kind} if kind else set() if path and no_config(path) else text_kinds(path or piece)
+    return found
+
+
+def mentioned_kinds(text, here, names):
+    """Every self-protected place that is named anywhere in a text."""
+    found, text = names.kinds(text), names.fill_in(text)
+    return found | places_in(text, here)
+
+
+def output_files(seg):
+    """The files that a command part sends its output to with > or >>. A > inside quotes is text."""
+    hidden = re.sub(r"\"[^\"]*\"|'[^']*'", lambda m: "_" * len(m.group()), seg)
+    for m in re.finditer(r">>?(?![&(])\s*", hidden):
+        target = _TOKEN.match(seg, m.end())
+        if target and not re.match(r"(?:/dev/null|\$null|nul)\b", target.group(), re.I):
+            yield bare(re.split(r"[;|&<>]", target.group())[0])
+
+
+# PowerShell options that take no value, and options whose value is never the file that gets changed.
+SWITCHES = {"-nonewline", "-force", "-append", "-passthru", "-noclobber", "-confirm", "-whatif", "-asbytestream", "-recurse", "-verbose"}
+VALUE_OPTS = {"-erroraction", "-ea", "-filter", "-include", "-exclude", "-encoding", "-warningaction"}
+
+
+def content_target(args):
+    """The word that names the file for Set-Content, Out-File and the like: -Path, else the first word that belongs to no
+    option. The other words are the text to write."""
+    plain = []
+    for i, w in enumerate(args):
+        low = w.lower()
+        if low in ("-path", "-literalpath", "-filepath") and i + 1 < len(args):
+            return [args[i + 1]]
+        if low.startswith(("-path:", "-literalpath:", "-filepath:")):
+            return [w.split(":", 1)[1]]
+        if not w.startswith("-") and not (i and args[i - 1].startswith("-") and args[i - 1].lower() not in SWITCHES):
+            plain.append(w)
+    return plain[:1]
+
+
+def copy_target(args):
+    """The words that say where a copy goes to: the value of -Destination or -t, else the last file named."""
+    plain = []
+    for i, w in enumerate(args):
+        low = w.lower()
+        if low in ("-t", "-destination", "--target-directory") and i + 1 < len(args):
+            return [args[i + 1]]
+        if low.startswith(("--target-directory=", "-destination:")):
+            return [w]
+        if re.match(r"[\d&]?>", w):
+            break
+        if not w.startswith("-") and not (i and args[i - 1].lower() in VALUE_OPTS):
+            plain.append(w)
+    return plain[-1:]
+
+
+def command_kinds(prog, args, here, names, code):
+    """What one command does to self-protected places: a set of kinds, empty if it changes none.
+    code: program text that the command gets from a heredoc, else None."""
+    def kinds(words_):
+        return set().union(*(file_kinds(w, here, names) for w in words_ if "<<text" not in w))
+
+    at = {config_kind(here)} - {None}                          # the command runs inside a protected folder
+    if prog == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args):
+        # sed -i changes files. Its first plain word is the replacement rule, unless the rules come with -e or -f.
+        files = [a for i, a in enumerate(args) if not a.startswith("-") and (not i or args[i - 1] not in ("-e", "-f"))]
+        return kinds(files if "-e" in args or "-f" in args else files[1:])
+    if prog == "find" and "-delete" in args:
+        return kinds(args) | at
+    if not prog or prog[0] in "$[-" and prog != "[" or prog in READ_ONLY_CMDS or prog in WRAPPERS or READ_ONLY_VERB.match(prog):
+        return set()                                           # [IO.File]::... in PowerShell: see _NET_FILE below
     if prog == "git":
-        sub = next((x for x in w[1:] if not x.startswith("-")), "")
-        return sub.lower() in READ_ONLY_GIT and not any(x.startswith("--output") for x in w)   # --output writes a file
-    return prog in READ_ONLY_CMDS
+        sub = (from_sub_command(args) or [""])[0].lower()
+        if sub in GIT_KEEPS or not sub:
+            return kinds(a for a in args if a.startswith("--output"))
+        return kinds(args) | at if sub in GIT_CHANGES else unclear(kinds(args) | at)
+    if prog in COPY_CMDS:
+        return kinds(copy_target(args))
+    if prog == "tar" and re.match(r"-{0,2}[ct]", args[0] if args else ""):       # packs or lists, doesn't unpack
+        return set()
+    if prog in CONTENT_CMDS:
+        return kinds(content_target(args))
+    if prog in DOWNLOADS:                                      # change the file they save to
+        return kinds(args[i + 1] for i, a in enumerate(args[:-1])
+                     if a.lower() in ("-o", "--output", "--output-document", "-outfile"))
+    if prog in names.functions:                                # a function that the same command defines
+        return kinds(args) if names.writes else unclear(kinds(args))
+    if prog in WRITE_CMDS or WRITE_VERB.match(prog):
+        return kinds(args)
+    if prog in INTERPRETERS:
+        if prog in ("perl", "ruby") and any(re.match(r"-[a-z]*i", a) for a in args):
+            return kinds(args)
+        inline = [a for a in args if re.search(r"\s|\(", a) and not a.startswith("$(")]
+        files = [a for a in args if a not in inline]
+        if inline or code is not None:
+            return code_kinds("\n".join([code or ""] + inline), kinds(files), here, names)
+        if "json.tool" in args:
+            return set()
+        args = files
+    if prog in INTERPRETERS or prog in SHELLS:
+        # Running an installed plugin's own script is not a change to it. What the script is given is still checked.
+        script = next((a for i, a in enumerate(args) if not a.startswith("-") and (not i or args[i - 1].lower() not in
+                                                                                  ("-executionpolicy", "-ep"))), None)
+        real = resolve(names.fill_in(bare(script)), here) if script else None
+        if real and real.endswith((".py", ".ps1", ".sh")) and inside(real, PLUGIN_CACHE):
+            args = [a for a in args if a is not script]
+        return unclear(kinds(args))
+    return unclear(kinds(args) | at)
 
 
-def only_stages(seg):
-    """True if this command part is a plain "git add ...": it copies files into git's list for the next commit and
-    changes none of them. Strict on purpose: no redirection, variable or command inside it."""
-    w = words(re.sub(r"[0-9]?>&[0-9]", " ", seg))
-    return (len(w) > 2 and w[0].lower().removesuffix(".exe") == "git" and w[1] == "add"
-            and not re.search(r"[<>$`(){}]", re.sub(r"[0-9]?>&[0-9]", " ", seg)))
+def call_words(text, start):
+    """The words between the brackets of a call in program code, split at the commas that belong to it. start = the
+    position after the opening bracket."""
+    words_, depth, quote, begin = [], 0, None, start
+    for i in range(start, min(len(text), start + 4000)):
+        c = text[i]
+        if quote:
+            quote = None if c == quote and text[i - 1] != "\\" else quote
+        elif c in "\"'`":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}" and depth:
+            depth -= 1
+        elif c == ")" or c == "," and not depth:
+            words_.append(text[begin:i].strip())
+            begin = i + 1
+            if c == ")":
+                break
+    return words_
 
 
-def instruction_file(path):
-    """True if a path is protected only for its file NAME (CLAUDE.md and the like), not for the folder it is in."""
-    return name_matches(path.rsplit("/", 1)[-1].lower(), CFG_NAMES) and not path_matches(path, CFG_PATHS)
+def write_targets(text):
+    """The expressions in program code that say which files it writes, moves or deletes."""
+    for rx, places in CODE_CALLS:
+        for m in rx.finditer(text):
+            words_ = call_words(text, m.end())
+            if m.group().lower().endswith("open(") and not any(_WRITE_MODE.fullmatch(w) for w in words_[1:]):
+                continue                                       # opened for reading
+            yield from (words_[k] for k in places if k < len(words_))
+    yield from (m.group(1) for m in _CODE_METHOD.finditer(text))
+
+
+_TEXT_OR_NAME = re.compile(r"[rbuf]{0,2}(\"\"\".*?\"\"\"|'''.*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`[^`]*`)"
+                           r"|(?<!\.)\b([A-Za-z_]\w*)|(?<=\.)(argv)\b", re.I | re.S)
+# Names in an expression that are no variables, only the usual ways to put a path together.
+_PATH_WORDS = set("os path join sys str Path pathlib expanduser expandvars abspath realpath resolve dirname basename home cwd getcwd"
+                  " environ get env process parent name stem suffix with_suffix with_name fs glob iglob rglob listdir sorted encoding"
+                  " utf newline for in if else not and or None True False format replace strip lower tempfile gettempdir mkdtemp".split())
+
+
+class Code:
+    """One piece of program code and what its variables may stand for. Answers are remembered: scripts use the same few
+    names over and over."""
+
+    def __init__(self, text, given, here, names):
+        self.text, self.given, self.here, self.names = text, given, here, names
+        self.known, self.functions = {}, {}
+        for m in re.finditer(r"(?:\bdef\s+|\bfunction\s+)(\w+)\s*\(([^()]*)\)|(?:const|let|var)\s+(\w+)\s*=\s*\(([^()]*)\)\s*=>", text):
+            params = (m.group(2) or m.group(4) or "").split(",")
+            self.functions[m.group(1) or m.group(3)] = [re.split(r"[=:]", q)[0].strip(" *") for q in params]
+
+    def values(self, name):
+        """Everything the code gives a variable: name = ..., for name in ..., and what a function of the code is called with:
+        def edit(path): ... edit("C:/x"). None stands for a value that isn't in the code."""
+        found = [m.group(1) for m in re.finditer(
+            rf"(?:^|[;\n(,]|\b(?:const|let|var|for)\b)[ \t]*(?:\w+[ \t]*,[ \t]*)*\b{name}(?:[ \t]*,[ \t]*\w+)*[ \t]*(?:=(?![=>])|\bin\b|\bof\b)[ \t]*([^\n;]+)",
+            self.text)]
+        for func, params in self.functions.items():
+            if name in params:
+                k = params.index(name)
+                calls = [call_words(self.text, m.end()) for m in re.finditer(rf"(?<!def )(?<!function )\b{func}\(", self.text)]
+                found += [c[k] for c in calls if len(c) > k]
+        return list(dict.fromkeys(found)) or [None]
+
+    def variable(self, name, depth):
+        """(places, path text) for one variable."""
+        if name not in self.known:
+            self.known[name] = (set(), "")                         # for a variable that is made from itself: s = s + "x"
+            found, texts = set(), set()
+            for v in self.values(name):
+                f, t = self.places(v, depth + 1) if v is not None else ({"?"}, "")
+                found |= f
+                texts.add(t)
+            self.known[name] = (found, texts.pop() if len(texts) == 1 else "")
+        return self.known[name]
+
+    def places(self, expr, depth=0):
+        """The self-protected places an expression may stand for, and the expression as path text as far as it is known.
+        The places contain "?" if a part can't be known."""
+        if depth > 6 or len(expr) > 2000:
+            return {"?"}, ""
+        if time.monotonic() > self.names.deadline:                 # no time left to look: count what is named as changed
+            raise TimeoutError
+        found, pieces = set(), []
+        # Go through texts and names in their order, so that join(H, "settings.json") gives the whole path.
+        for m in _TEXT_OR_NAME.finditer(expr):
+            if m.group(1):
+                piece = m.group(1).strip("\"'`")
+                for inner in set(re.findall(r"\{(\w+)\}", piece)):      # f"{folder}/x"
+                    f, t = self.variable(inner, depth)
+                    found |= f
+                    piece = piece.replace("{" + inner + "}", t)
+                pieces.append(piece)
+            elif "argv" in (m.group(2), m.group(3)):
+                found |= self.given                                 # the words the program was started with
+            elif m.group(2) not in _PATH_WORDS and m.group(2) not in self.functions:
+                f, t = self.variable(m.group(2), depth)
+                found |= f
+                pieces.append(t)
+        path = "/".join(q for q in pieces if q)
+        for text in {path, *pieces}:
+            if text and len(text) < 500 and "\n" not in text:
+                found |= mentioned_kinds(text, self.here, self.names)
+        return found, path
+
+
+def code_kinds(text, given, here, names):
+    """Check C for program code (Python, JavaScript...). given: the protected places the program gets as arguments.
+    Code that names a protected place and only reads it is fine, and so is code that writes other files. If the guard can't
+    tell which file is written, or the code starts other programs, the kinds are the "can't tell" ones."""
+    touched = given | mentioned_kinds(text, here, names)
+    if not touched and ".claude" not in text.lower() and not config_kind(here):
+        return set()
+    code, found = Code(text, given, here, names), set()
+    try:
+        for target in dict.fromkeys(write_targets(text)):
+            found |= code.places(target)[0]
+    except TimeoutError:
+        return touched
+    if "?" in found or _CODE_RUNS.search(text):
+        found |= unclear(touched)
+    return found - {"?"}
+
+
+def unclear(kinds):
+    """The kinds for a program the guard can't judge: it may only read."""
+    return {UNCLEAR if k == SETTINGS else k for k in kinds}
+
+
+def settings_use(seg, here, names, code=None, piped=()):
+    """Check C for one part of a command line: the kinds of question it raises (a set, usually empty). piped: the
+    protected places that the part before it hands on with a pipe, as in ls ~/.claude/hooks | xargs rm."""
+    found = set()
+    commands = commands_in(seg, names)
+    if commands and commands[0][0] == "find" and any(p in WRITE_CMDS for p, _ in commands[1:]):        # find x -exec rm {} +
+        found |= mentioned_kinds(" ".join(commands[0][1]), here, names) | {config_kind(here)} - {None}
+    if piped and any((p in WRITE_CMDS or WRITE_VERB.match(p)) and p not in CONTENT_CMDS and p != "tee"
+                     and (commands[0][0] == "xargs" or names.powershell and all(a.startswith("-") for a in args))
+                     for p, args in commands):
+        found |= set(piped)
+    for target in output_files(seg):
+        found |= file_kinds(target, here, names)
+    for method, first, second in _NET_FILE.findall(seg):
+        method = method.lower()
+        targets = ([second] if method == "copy" else [first, second] if method in ("move", "replace")
+                   else [first] if re.match(r"write|append|delete|create|open(?!read|text)|set", method) else [])
+        for t in targets:
+            found |= file_kinds(bare(t), here, names)
+    # Commands inside $( ... ) count as well. Those between quotes are not seen as separate words, so look for them here.
+    for part in [seg] + [n for n in _NESTED.findall(seg) if n and not n.startswith("$")]:
+        for prog, args in commands_in(part, names):
+            found |= command_kinds(prog, args, here, names, code)
+    return found
+
+
+def assignment(seg, here, names):
+    """If this command part gives a variable its value (S=C:/x, $s = 'C:/x', for f in ..., foreach ($f in ...)), remember it.
+    True if the part does nothing else."""
+    m = re.match(r"\s*(?:for\s+(\w+)\s+in\b|foreach\s*\(\s*\$(\w+)\s+in\b)(.*)", seg, re.I | re.S)
+    if m:
+        # The loop variable takes one value after another, so only the places it may point at are remembered.
+        names.set(m.group(1) or m.group(2), None, mentioned_kinds(m.group(3).split("{")[0], here, names))
+        return False
+    if names.powershell:
+        m = re.match(r"\s*[{(]*\s*(?:\[[\w.\[\]]+\]\s*)?\$(?:script:|global:)?(\w+)\s*\+?=(?!=)\s*(.*)", seg, re.S)
+    else:
+        m = re.match(r"\s*(?:(?:export|local|readonly|declare)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)=(.*)", seg, re.S)
+    if not m:
+        return False
+    name, text = m.group(1), m.group(2).strip()
+    toks = _TOKEN.findall(text)
+    if re.fullmatch(r"\"?(?:\$\(\s*pwd(?:\s+-\w)?\s*\)|\$PWD|\(Get-Location\)(?:\.Path)?)\"?", text, re.I):
+        names.set(name, here, {config_kind(here)} - {None})
+        return True
+    if re.fullmatch(r"\"?\$\(\s*mktemp\s[^()]*-d[^()]*\)\"?", text):
+        names.set(name, CLAUDE_TEMP + "/s/mktemp", set())      # a new empty temp folder of the command's own
+        return True
+    joined = re.fullmatch(r"\(?Join-Path\s+(?:-Path\s+)?(\S+)\s+(?:-ChildPath\s+)?(\"[^\"]*\"|'[^']*'|\S+?)\)?", text, re.I)
+    if joined:
+        text = '"' + bare(joined.group(1)) + "/" + bare(joined.group(2)) + '"'
+        toks = [text]
+    simple = bool(toks) and not re.search(r"[(`]", toks[0]) and (not names.powershell or len(toks) == 1 and text[:1] in "\"'")
+    value = names.fill_in(bare(toks[0])) if simple else None if toks else ""
+    names.set(name, value, mentioned_kinds(toks[0] if simple else text, here, names))
+    return len(toks) <= 1 and (simple or not toks)
 
 
 PLUGIN_CACHE = canon(os.path.join(HOME, ".claude", "plugins", "cache"))   # where installed plugins' files live
-PYTHON_PROGS = {"python", "python3", "py", "pythonw"}
+TEMP_ROOT = canon(TEMP)
+CLAUDE_TEMP = canon(os.path.join(TEMP, "claude"))
 
 
-def plugin_cache_script(seg, cwd):
-    """If this command part is just "python <script.py> <plain arguments>" and the script really sits inside the plugin
-    cache (~/.claude/plugins/cache), return the script's word as written, else None. Used so that running an installed
-    plugin's script (e.g. the image viewer) is not mistaken for a change to Claude's settings.
-    WARNING: this skips the "plugins folder" part of check C, so it is deliberately strict: no flags before the
-    script, a .py file, no redirection / variables / backticks / sub-commands / extra '&' anywhere in the part, and the
-    script's REAL location (.. segments, junctions and links resolved) must be inside the cache. Anything else, e.g.
-    "python x.py > settings.json", falls through to the normal checks. Other arguments are still checked by the caller."""
-    if re.search(r"[<>&`$%(){}\r\n]", seg):
-        return None
-    w = words(seg)
-    if len(w) < 2 or w[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe") not in PYTHON_PROGS:
-        return None
-    script = w[1]
-    if not script.lower().endswith(".py") or script.startswith("-"):
-        return None
-    real = resolve(script, cwd)
-    if not real or not inside(real, PLUGIN_CACHE) or real == PLUGIN_CACHE:
-        return None
-    return script
+# ---- Texts inside a command: heredocs and here-strings ----------------------------------------------------------------
+#  cat > notes.md <<'EOF' ... EOF (Bash) and @' ... '@ (PowerShell) put a whole text into a command. Usually it is a
+#  document or a script being written, not something that runs now, so its lines must not be read as commands.
+
+def take_out_texts(cmd, powershell):
+    """Separate a command line from the texts inside it. Returns (command line, texts). In the command line each text is
+    replaced by <<text0, <<text1...; each text is (its lines, True if $( ) inside it is carried out). Only a text with a
+    proper end mark is taken out: otherwise its lines stay and are checked as commands, so nothing can hide."""
+    if ("@" if powershell else "<<") not in cmd:
+        return cmd, []
+    out, texts, open_, waiting, i = [], [], [], [], 0        # open_: the quotes and brackets we are inside of
+    escape = "`" if powershell else "\\"
+    while i < len(cmd):
+        c, top = cmd[i], open_[-1] if open_ else ""
+        step = 1
+        if top == "'":
+            if c == "'":
+                open_.pop()
+        elif c == escape:
+            step = 2
+        elif cmd.startswith("$(", i):
+            open_.append("(")
+            step = 2
+        elif top == '"':
+            if c == '"':
+                open_.pop()
+        elif powershell and _HERE_STRING.match(cmd, i):
+            begin = cmd.index("\n", i) + 1
+            end = re.compile(rf"^{cmd[i + 1]}@", re.M).search(cmd, begin)
+            if end:
+                out.append(f"'<<text{len(texts)}'")
+                texts.append((cmd[begin:end.start()], cmd[i + 1] == '"'))
+                i = end.end()
+                continue
+        elif c in "\"'(":
+            open_.append(c)
+        elif c == ")" and top == "(":
+            open_.pop()
+        elif c == "#" and (i == 0 or cmd[i - 1] in " \t\n;"):   # a comment; it may hold a lone apostrophe
+            end = cmd.find("\n", i)
+            step = (end if end >= 0 else len(cmd)) - i
+        elif not powershell and _HEREDOC.match(cmd, i):
+            m = _HEREDOC.match(cmd, i)
+            waiting.append((m.group(3), m.group(1), not m.group(2), len(out)))
+            step = m.end() - i
+        elif c == "\n" and waiting:
+            # The texts start on this next line, one after the other. Find the end mark of each.
+            pos, found = i + 1, []
+            for mark, tabs, expands, place in waiting:
+                end = re.compile(("^\t*" if tabs else "^") + re.escape(mark) + r"[ \t\r]*$", re.M).search(cmd, pos)
+                if not end:
+                    break
+                found.append((place, cmd[pos:end.start()], expands))
+                pos = end.end()
+            if len(found) == len(waiting):
+                for place, text, expands in found:
+                    out[place] = f"<<text{len(texts)}"
+                    texts.append((text, expands))
+                step = pos - i
+                out.append("")
+                i += step
+                waiting = []
+                continue
+            waiting = []
+        out.append(cmd[i:i + step])
+        i += step
+    return "".join(out), texts
+
+
+_HERE_STRING = re.compile(r"@[\"'][ \t]*\r?\n")
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(\\|[\"']?)([A-Za-z_][\w-]*)[\"']?")
+_SAVED_TEXT = re.compile(r"\.(?:md|txt|json|jsonc|html?|css|csv|ya?ml|xml|svg|toml|ini|cfg|log|tex|sql|dax|tmdl)$", re.I)
+
+
+def text_role(number, line, names):
+    """What happens to text <<textN of a command line: "shell" = a shell carries it out, "code" = Python, Node... runs it,
+    "other" = a program the guard doesn't know gets it, "text" = it is only written down or shown."""
+    mark = re.compile(rf"<<text{number}(?!\d)")
+    row = next((r for r in line.split("\n") if mark.search(r)), "")
+    row_progs = [c[0] for part in split_command(row) for c in commands_in(part, names)]
+    if any(p in SHELLS for p in row_progs):
+        return "shell"
+    if any(p in INTERPRETERS for p in row_progs):
+        return "code"
+    if names.powershell:
+        # The text usually goes into a variable first, so any program in the command that runs code may get it.
+        return "code" if any(c[0] in SHELLS or c[0] in INTERPRETERS
+                             for part in split_command(line) for c in commands_in(part, names)) else "text"
+    # Saved as a script that the same command mentions again, most likely to run it.
+    others = line.replace(row, " ")
+    for part in split_command(row):
+        saved = list(output_files(part)) + [bare(a) for p, args in commands_in(part, names) if p == "tee" for a in args]
+        for f in saved:
+            name = f.replace("\\", "/").split("/")[-1]
+            if len(name) > 2 and name in others and not _SAVED_TEXT.search(name):
+                return "code" if re.search(r"\.\w+$", name) and not re.search(r"\.(?:sh|bash|ps1|bat|cmd)$", name) else "shell"
+    known = all(not p or p in READ_ONLY_CMDS or READ_ONLY_VERB.match(p) or p in TEXT_CMDS or p in COPY_CMDS or p in WRITE_CMDS
+                or p in names.functions for p in row_progs)
+    return "text" if known else "other"
 
 
 # =====================================================================================================================
@@ -538,13 +1136,7 @@ def plugin_cache_script(seg, cwd):
 #  Limits: deleting things INSIDE the project is allowed; wildcards and scripts are not fully understood.
 
 PS_RM = {"remove-item", "rm", "ri", "del", "erase", "rd", "rmdir"}
-PS_VALUE_PARAMS = ("-include", "-exclude", "-filter", "-credential", "-stream")
-TEMP_ROOT = canon(TEMP)
-CLAUDE_TEMP = canon(os.path.join(TEMP, "claude"))
-
-
-# Words after which a new command starts within one part: if ...; then rm ..., if (...) { Remove-Item ... }, sudo rm ...
-STARTERS = {"then", "do", "else", "!", "&", "sudo", "command", "time", "nohup", "exec"}
+PS_VALUE_PARAMS = ("-include", "-exclude", "-filter", "-credential", "-stream", "-erroraction", "-ea")
 
 
 def recursive_targets(seg, powershell):
@@ -620,6 +1212,29 @@ def delete_check(target, cwd, cwd_known):
     return None
 
 
+def delete_results(seg, cwd, here, known, by_name, names):
+    """Check D for one part of a command line. cwd = the project folder, here = the current folder at this point.
+    A folder that is only known through a variable (S=C:/x; rm -rf "$S/y") is looked up. As the variable might have
+    another value than the text suggests, such a target never blocks: at worst you are asked."""
+    filled = names.fill_in(seg)
+    targets = recursive_targets(filled, names.powershell)
+    if not targets:
+        return []
+    if filled == seg and not by_name and "$" not in seg:
+        return [r for r in (delete_check(x, here, known) for x in targets) if r]
+    literal = recursive_targets(seg, names.powershell) or []
+    results = [r for r in (delete_check(x, here, known and not by_name) for x in literal) if r and r[0] == "deny"]
+    for x in targets:
+        path = resolve(x, here) if known else None
+        start = re.split(r"[$%`]", x)[0]
+        if path is None and start.endswith(("/", "\\")) and ".." not in x and inside(resolve(start, here) or "", CLAUDE_TEMP + "/s"):
+            continue                                           # some folder inside Claude's own temp area
+        r = delete_check(path or x, cwd, known)
+        if r:
+            results.append(("ask", r[1]))
+    return results
+
+
 # =====================================================================================================================
 #  CHECK E: dangerous commands
 # =====================================================================================================================
@@ -628,39 +1243,46 @@ def delete_check(target, cwd, cwd_known):
 #  commands that can't be undone. They match command TEXT, so quoting such a command in a document can trigger them
 #  too.
 
-DANGEROUS = [  # (pattern on the lower-case command, decision, explanation shown to Claude and you)
+DANGEROUS = [  # (pattern on the lower-case command, explanation shown to Claude and you); these are blocked
     # git commit --no-verify / -n, git push --no-verify: run without the safety checks.
     # (git also accepts the shortened --no-veri; the optional quote covers "--no-verify".)
-    (r"\bgit\b[^;&|\n]*\s[\"']?--no-veri(f|fy)?\b", "deny", "git --no-verify skips git's safety checks (hooks)"),
-    (r"\bgit\b[^;&|\n]*\scommit\b[^;&|\n]*\s-[a-z]*n[a-z]*\b", "deny",
-     "git commit -n skips git's safety checks (hooks)"),
+    (r"\bgit\b[^;&|\n]*\s[\"']?--no-veri(f|fy)?\b", "git --no-verify skips git's safety checks (hooks)"),
+    (r"\bgit\b[^;&|\n]*\scommit\b[^;&|\n]*\s-[a-z]*n[a-z]*\b", "git commit -n skips git's safety checks (hooks)"),
     # git -c core.hooksPath=... (one-off) or git config core.hooksPath ... (permanent) points git at other/no hooks.
-    (r"\bgit\b[^;&|\n]*\s[\"']?(-c\s*|--config-env[= ])[\"']?core\.hookspath", "deny",
-     "overriding core.hooksPath switches off git's safety checks"),
+    (r"\bgit\b[^;&|\n]*\s[\"']?(-c\s*|--config-env[= ])[\"']?core\.hookspath", "overriding core.hooksPath switches off git's safety checks"),
     (r"\bgit\b[^;&|\n]*\sconfig\b[^;&|\n]*(--unset(-all)?\s+core\.hookspath|\score\.hookspath\s*[=\s]\s*[^\s;&|-])",
-     "deny", "changing core.hooksPath switches off git's safety checks"),
-    (r"\bgit_config_(parameters|count|key_\d+)\b[^\n]*hookspath", "deny",
-     "overriding core.hooksPath switches off git's safety checks"),
+     "changing core.hooksPath switches off git's safety checks"),
+    (r"\bgit_config_(parameters|count|key_\d+)\b[^\n]*hookspath", "overriding core.hooksPath switches off git's safety checks"),
     # Downloading a script and running it straight away, without anyone seeing it.
     (r"\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^;\n]*\|\s*(sudo\s+)?(sh|bash|zsh|iex|invoke-expression|pwsh|powershell|python3?)\b",
-     "deny", "download piped straight into a shell"),
+     "download piped straight into a shell"),
     (r"\b(iex|invoke-expression)\s*\(?\s*(\(\s*)?(irm|iwr|invoke-restmethod|invoke-webrequest|new-object\s+(system\.)?net\.webclient)",
-     "deny", "download executed with Invoke-Expression"),
+     "download executed with Invoke-Expression"),
     # The same thing written as bash <(curl ...), sh -c "$(curl ...)" or [scriptblock]::Create((irm ...)).
-    (r"\b(sh|bash|zsh|eval|source)\s+(-\w+\s+)*[\"']?\s*[<$]\(\s*(curl|wget)\b", "deny",
-     "download executed by a shell"),
-    (r"\[scriptblock\]::create\(\s*\(?\s*(irm|iwr|invoke-restmethod|invoke-webrequest)\b", "deny",
-     "download executed as a script block"),
+    (r"\b(sh|bash|zsh|eval|source)\s+(-\w+\s+)*[\"']?\s*[<$]\(\s*(curl|wget)\b", "download executed by a shell"),
+    (r"\[scriptblock\]::create\(\s*\(?\s*(irm|iwr|invoke-restmethod|invoke-webrequest)\b", "download executed as a script block"),
     # Wiping a disk.
     (r"(^|[\s;&|(])(format\s+[a-z]:|format-volume\b|clear-disk\b|initialize-disk\b|diskpart\b|mkfs(\.\w+)?\b)",
-     "deny", "disk formatting"),
+     "disk formatting"),
+]
+
+def from_sub_command(args):
+    """The words of git or claude from the sub-command on (push, commit, plugin...), without the options in front of it.
+    A word with spaces is a text, for example a commit message, and is left out."""
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        k += 2 if args[k] in ("-C", "-c") else 1
+    return [bare(a) for a in args[k:] if not re.search(r"\s", a)]
+
+
+RISKY = [      # (program, pattern on its words from the sub-command on, explanation); these ask
     # Force push: replaces history on the server; others' work can be lost. "+branch" is the short form;
     # --force-with-lease is the safer variant and is allowed.
-    (r"\bgit\b[^;&|\n]*\spush\b[^;&|\n]*(\s--force(?!-with-lease)\b|\s-[a-z]*f[a-z]*\b|\s\+\S|\s--mirror\b)",
-     "ask", "git force push (rewrites history on the server)"),
+    ("git", r"push\b.*(\s--force(?!-with-lease)\b|\s-[a-z]*f[a-z]*\b|\s\+\S|\s--mirror\b)",
+     "git force push (rewrites history on the server)"),
     # "claude plugin disable/uninstall ..." or "claude plugin marketplace remove ..." switches plugins off without
     # touching a protected file by name, so this guard could be turned off that way. Applies to every plugin.
-    (r"\bclaude(\.exe)?\b[^;&|\n]*\splugins?\s+(disable|uninstall|remove|rm|marketplace\s+(remove|rm))\b", "ask",
+    ("claude", r"plugins?\s+(disable|uninstall|remove|rm|marketplace\s+(remove|rm))\b(?!.*\s(?:--help|-h)\b)",
      "command disables or removes a Claude Code plugin (could switch this guard off)"),
 ]
 
@@ -906,38 +1528,70 @@ def check_web(tool, ti):
 #  Putting it together
 # =====================================================================================================================
 
-def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None):
-    """All checks for a shell command (Bash or PowerShell). Returns a list of (decision, reason).
-    depth, seen and deadline are for the calls this function makes to itself for quoted commands: how deep it is, which
-    pieces were already checked, and when to stop looking."""
-    results = []
+def check_command(cmd, cwd, powershell):
+    """All checks for a shell command (Bash or PowerShell). Returns a list of (decision, reason)."""
+    results, low = [], join_lines(cmd, powershell).lower()
+    name = protected_text(cmd)
+    if name:
+        results.append(("deny", f"command mentions the private folder {name}"))
+    results += [("deny", why) for rx, why in DANGEROUS if re.search(rx, low)]
+    results += check_shell(cmd, cwd, powershell)
+    results = list(dict.fromkeys(results))                   # the same finding only once
+    if ("ask", COMMAND_REASON[SETTINGS]) in results:         # a certain change says more than "can't tell"
+        results = [r for r in results if r != ("ask", COMMAND_REASON[UNCLEAR])]
+    return results
+
+
+# A command that carries out a text it was given: eval "...", iex $x, bash -c "$x", ... | sh
+_RUNS_TEXT = re.compile(r"\b(?:eval|iex|invoke-expression)\b|\b(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?\s[^\n;|]*(?:-c|-command|/c)"
+                        r"\s+[\"']?\$|\|\s*(?:sudo\s+)?(?:bash|sh|zsh|pwsh|powershell|iex)\b", re.I)
+
+
+# A command that writes to a place given by a variable: rm "$1", sed -i ... $f, Set-Content $p, > $out.
+_WRITES_VARIABLE = re.compile(r"(?:\b(?:rm|mv|cp|tee|touch|sed\s+-i|(?:set|add|clear|remove|move|copy|rename|new)-(?:content|item)|out-file)\b"
+                              r"[^\n;|]*|>\s*[\"']?|\]::(?:write|append|delete|move|copy|replace|create)\w*\(\s*[\"']?)\$", re.I)
+
+
+def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=None, denies=False):
+    """The checks that look at each part of a command line. Calls itself for quoted commands and for texts inside the
+    command; depth, seen and deadline then say how deep it is, which pieces were already checked, and when to stop.
+    names: what the variables stand for. denies: the text only might be a command (a document, a message), so
+    only findings that block count, and nothing in it raises a question."""
+    results, later = [], []
     seen = set() if seen is None else seen
     deadline = deadline or time.monotonic() + CHECK_BUDGET
-    cmd = join_lines(cmd, powershell)
-    if depth == 0:
-        low = cmd.lower()
-        name = protected_text(cmd)
-        if name:
-            results.append(("deny", f"command mentions the private folder {name}"))
-        for rx, dec, why in DANGEROUS:
-            if re.search(rx, low):
-                results.append((dec, why))
-    here, known = cwd, True
+    names = names or Variables(powershell)
+    names.deadline = deadline
+    line, texts = (cmd, []) if denies else take_out_texts(join_lines(cmd, powershell), powershell)
+    names.functions |= {a or b for a, b in re.findall(r"\bfunction\s+([\w-]+)|(?:^|[\s;])([\w-]+)\s*\(\)\s*\{", line.lower())}
+    names.writes = names.writes or bool(names.functions and _WRITES_VARIABLE.search(line))
+    runs_text = bool(_RUNS_TEXT.search(line))
+    # here = the current folder at this point. by_name: it was entered through a variable (cd "$S").
+    here, known, by_name = cwd, True, False
+    offset, handed_on = 0, set()
     # At the deepest level quoted text isn't opened any further, so there every separator counts, quoted or not.
-    for seg in (split_command(cmd) if depth < 2 else SEGMENT.split(cmd)):
+    for seg in (split_command(line) if depth < 2 else SEGMENT.split(line)):
+        # A single | in front of this part hands on what the part before it lists; PowerShell calls each item $_.
+        if not (offset and line[offset - 1] == "|" and line[max(0, offset - 2):offset] != "||"):
+            handed_on = set()
+        names.known["_"] = (None, handed_on)
+        end = offset + len(seg)
+        offset = end + (2 if line[end:end + 2] in ("&&", "||") else 1)
         if time.monotonic() > deadline:
             results.append(("ask", "this command is too long to check completely"))
+            if not denies and SETTINGS in text_kinds(line):
+                results.append(("ask", f"command names {WHAT[SETTINGS]} and could not be checked to the end"))
             break
-        t, moved = cd_target(seg), False
+        t = cd_target(seg)
         if t is not None:
             r = resolve(t, here)
+            by_name = r is None
+            r = r or resolve(names.fill_in(t), here)
             here, known = (r, True) if r else (here, False)
-            # Only entering a folder changes nothing; what runs there next is checked with that folder as "here".
-            moved = bool(r) and not re.search(r"[>(`]", seg)
-        # A/B/C: look at every word that could be a path, resolved against the current folder at that point.
+        # A/B: look at every word that could be a path, resolved against the current folder at that point.
         paths = [p for p in (resolve(c, here) for c in path_candidates(seg)) if p]
         if t is None:
-            paths.append(here)  # a command run INSIDE a protected place counts as touching it
+            paths.append(here)  # a command run INSIDE a private or secret place counts as touching it
         for p in paths:
             name = protected_path(p)
             if name:
@@ -950,44 +1604,63 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None):
             r = secret_check(p, unknown_cert=None if p == here or not_a_file else "ask")
             if r:
                 results.append((r[0], "command touches a " + r[1]))
-        # Running an installed plugin's script from the plugin cache is not a settings change (see plugin_cache_script):
-        # leave that one script path out of check C, but still check every other word of the command.
-        cs = plugin_cache_script(seg, here)
-        cfg_paths, cfg_seg = paths, seg.lower()
-        if cs:
-            cfg_seg = seg.replace(cs, " ", 1).lower()
-            skip = resolve(cs, here)
-            cfg_paths = [p for p in paths if p != skip]
-        # Staging an instruction file (git add CLAUDE.md) doesn't change it, so those files are left out of check C.
-        # Settings files, git hooks and everything in a protected folder still ask, and changing the file does too.
-        if only_stages(seg):
-            cfg_paths = [p for p in cfg_paths if not instruction_file(p)]
-            for c in path_candidates(seg):
-                r = resolve(c, here)
-                if r and instruction_file(r):
-                    cfg_seg = cfg_seg.replace(c.lower(), " ")
-        if (not moved and (any(is_config(p) for p in cfg_paths) or (CFG_TEXT and CFG_TEXT.search(cfg_seg)))
-                and not read_only(seg)):
-            results.append(("ask", "command may change Claude settings, hook scripts or git hooks"))
         # D: recursive deletes
-        tg = recursive_targets(seg, powershell)
-        if tg:
-            results += [r for r in (delete_check(x, here, known) for x in tg) if r]
-        # Nested shells: powershell -c "...", bash -c '...', cmd /c "...". Which shell will read the text is not known,
-        # so it is checked as both.
+        results += delete_results(seg, cwd, here, known, by_name, names)
+        progs = []
+        view = join_paths(seg) if names.powershell else seg
+        if not denies:
+            # C: changes to Claude's settings, instruction files and git's settings
+            only_sets = assignment(view, here, names)
+            code = None
+            for n in map(int, re.findall(r"<<text(\d+)", seg)):
+                text, expands = texts[n]
+                role = text_role(n, line, names)
+                if role == "shell":
+                    results += check_shell(text, here, powershell, depth, seen, deadline, names)
+                    continue
+                if role == "code":
+                    code = (code or "") + text
+                    if not any(c[0] in INTERPRETERS for c in commands_in(seg, names)):
+                        results += [("ask", COMMAND_REASON[k]) for k in code_kinds(text, set(), here, names)]
+                elif role == "other":
+                    results += [("ask", COMMAND_REASON[k]) for k in unclear(mentioned_kinds(text, here, names))]
+                if expands:                                        # $( ... ) in the text is carried out right away
+                    for inner in _NESTED.findall(text):
+                        results += check_shell(inner, here, powershell, depth + 1, seen, deadline, names) if depth < 2 else []
+                later.append((text, here))
+            if not only_sets:
+                results += [("ask", COMMAND_REASON[k]) for k in sorted(settings_use(view, here, names, code, handed_on))]
+            handed_on = handed_on | mentioned_kinds(seg, here, names)
+            commands = commands_in(seg, names)
+            progs = [c[0] for c in commands]
+            results += [("ask", why) for prog, rx, why in RISKY for c, args in commands
+                        if c == prog and re.match(rx, " ".join(from_sub_command(args)).lower())]
+        # Quoted text may be a command of its own: powershell -c "...", bash -c '...', cmd /c "...". Which shell will read
+        # it is not known, so it is checked as both. For programs that only take it as a message, a search term or program
+        # code, it is checked for blocked things only.
+        only_text = denies or not any(p in SHELLS for p in progs) and not runs_text and all(
+            not p or p in INTERPRETERS or p in TEXT_CMDS or p in READ_ONLY_CMDS or READ_ONLY_VERB.match(p) or p in WRITE_CMDS
+            or p in CONTENT_CMDS or p in COPY_CMDS or WRITE_VERB.match(p) or p[0] in "$[" for p in progs)
         if depth < 2:
             for w in words(seg, not powershell):
                 if " " not in w.strip():
                     continue
+                w = w if only_text else re.sub(r"^\w+=", "", w)      # C="rm x"; eval $C
                 for ps in (powershell, not powershell):
-                    if (w, here, ps) not in seen:
-                        seen.add((w, here, ps))
-                        results += check_shell(w, here, ps, depth + 1, seen, deadline)
+                    if (w, here, ps, only_text) not in seen:
+                        seen.add((w, here, ps, only_text))
+                        results += check_shell(w, here, ps, depth + 1, seen, deadline, None if only_text else names, only_text)
+    # The texts last: they can be long, and the commands themselves matter more if the time runs out.
+    for text, at in later:
+        results += check_shell(text, at, powershell, depth, seen, deadline, None, True)
+    if denies:
+        # Running out of time is still worth a question: a part of the text was not looked at.
+        return [r for r in results if r[0] == "deny" or "too long" in r[1]]
     return results
 
 
 def ask_kind(reason):
-    """Which kind of question a reason belongs to (see ASK_KINDS), or None if the call wasn't fully checked."""
+    """Which kind of question a reason belongs to (see ASK_KINDS), or None if it fits none (it then waits for you)."""
     return next((kind for kind, text in ASK_KINDS if text in reason), None)
 
 
@@ -1012,10 +1685,10 @@ def findings(d):
     """Everything the checks have to say about one hook input: a list of ("deny" | "ask", reason)."""
     tool, ti = d.get("tool_name", ""), d.get("tool_input") or {}
     cwd = canon(d.get("cwd") or os.getcwd())
-    results = [("ask", CONFIG_ERROR + "; fix it, then calls are checked normally again")] if CONFIG_ERROR else []
+    results = [("ask", CONFIG_ERROR + "; fix it to stop these questions")] if CONFIG_ERROR else []
     if tool in ("Bash", "PowerShell"):
         cmd = ti.get("command") or ""
-        results += check_shell(cmd, cwd, tool == "PowerShell")
+        results += check_command(cmd, cwd, tool == "PowerShell")
         if "git" in cmd.lower() and "commit" in cmd.lower():
             r = commit_scan(cmd, cwd, tool == "PowerShell")
             if r:
@@ -1041,8 +1714,9 @@ def findings(d):
             r = secret_check(p, unknown_cert="ask" if tool == "Read" else None)
             if r:
                 results.append(r)
-            if writes and key in ("file_path", "notebook_path") and is_config(p):
-                results.append(("ask", f"edit to Claude settings, hook scripts or git hooks ({p})"))
+            kind = config_kind(p) if writes and key in ("file_path", "notebook_path") else None
+            if kind:
+                results.append(("ask", f"edit to {WHAT[kind]} ({p})"))
     return results
 
 
@@ -1083,38 +1757,48 @@ def deny_hint(reason):
 
 def main():
     """Read the hook input, decide, print the answer for Claude Code, then write the decision to the log."""
-    d, r, results = {}, None, []
+    d, results = {}, []
     try:
         d = hooklib.read_hook_input()
         results = findings(d)
-        r = strongest(results)
     except Exception as e:  # a bug in this script must never silently allow: ask the human instead
-        r = ("ask", "the guard ran into a problem and could not check this call, so please judge it yourself "
-                    f"(details: {type(e).__name__}: {e})")
+        results = [("ask", "the guard ran into a problem and could not check this call, so please judge it yourself "
+                           f"(details: {type(e).__name__}: {e})")]
+        # A change to Claude's settings must not slip through as merely "not checked".
+        if d.get("tool_name") not in ("Read", "Grep", "Glob") and SETTINGS in text_kinds(json.dumps(d.get("tool_input"))):
+            results.append(("ask", f"it names {WHAT[SETTINGS]}"))
+    r = strongest(results)
     if r:
+        # Every reason for this decision, not only the first: one of them may be why a question has to wait.
+        why = "; ".join(dict.fromkeys(reason for decision, reason in results if decision == r[0]))
+        outcome = ""
         if r[0] == "ask":
+            outcome = "waits for your answer"
             try:
                 # The note must exist before Claude Code opens the prompt, so it is written before the answer.
                 kinds = sorted({ask_kind(reason) or "" for _, reason in results})
                 if may_auto_approve(kinds, CONFIG):
-                    hooklib.save_note(d, r[1], kinds)
+                    hooklib.save_note(d, why, kinds)
+                    outcome = f"approved automatically after {CONFIG['auto_approve_after_seconds']} s without an answer"
             except Exception:
                 pass  # without a note the question simply waits for you
         # The answer is printed before the log line is written, so a slow log write can never delay it past the hook's timeout.
         # The symbol makes guard prompts easy to tell apart from Claude Code's own permission prompts.
         label = "⛔ GUARD DENIED" if r[0] == "deny" else "🔶 GUARD ASKS"
-        msg = f"{label} (guard.py): {r[1]}"
-        if r[0] == "deny":
-            msg += " | " + deny_hint(r[1])
+        msg = f"{label} (guard.py): {why} | {deny_hint(r[1]) if r[0] == 'deny' else outcome}"
         json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": r[0],
                                           "permissionDecisionReason": msg}}, sys.stdout)
         sys.stdout.flush()
         try:
             hooklib.append_log([d.get("session_id", ""), r[0].upper(), d.get("tool_name", ""), d.get("cwd", ""),
                                 hooklib.redact(hooklib.call_text(d))[:2000], d.get("tool_use_id", ""),
-                                "# " + hooklib.redact(r[1])])
+                                "# " + hooklib.redact(why) + (f" | {outcome}" if outcome else "")])
         except Exception:
             pass  # the log is diagnostic only; a failed write must not change the decision
+    try:
+        keep_working_copy()
+    except Exception:
+        pass  # no spare copy this time; the next call tries again
     sys.exit(0)
 
 

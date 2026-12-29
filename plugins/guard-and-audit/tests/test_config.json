@@ -7,8 +7,8 @@
   "_auto_approve_after_seconds": "How long to wait for your answer first: a whole number from 10 to 540.",
   "auto_approve_after_seconds": 60,
 
-  "_auto_approve_never": "Kinds of question that always wait for you. Possible values: settings_change (Claude's settings, the guard, CLAUDE.md, git hooks), plugin_disable, force_push, recursive_delete, key_file (certificate file that couldn't be checked), commit_scan (secret scan couldn't finish). [] excludes none of them. Questions about calls the guard couldn't check completely always wait.",
-  "auto_approve_never": ["settings_change", "plugin_disable", "force_push"],
+  "_auto_approve_never": "Kinds of question that always wait for you. settings_change: Claude's own config is changed (its settings, hook scripts, installed plugins, this guard, ~/.claude/CLAUDE.md). settings_unclear: a program the guard doesn't know gets a file of that config and may change it. instruction_file: CLAUDE.md, SKILL.md and other names in self_protected_file_names. git_settings: git's hooks and settings. plugin_disable: a plugin is switched off or removed. force_push. recursive_delete. key_file: a certificate file that couldn't be checked. commit_scan: the secret scan couldn't finish. unchecked: the guard couldn't check the call completely. config_problem: this file has an error. [] excludes none of them.",
+  "auto_approve_never": ["settings_change", "settings_unclear", "instruction_file", "git_settings", "plugin_disable", "force_push", "unchecked", "config_problem"],
 
   "_private_folders": "DENY (check A). Folders Claude must never read, list or change. Relative paths, junctions and symlinks leading there are caught too. match_name_in_text: also block any command whose TEXT contains the folder's name, ignoring spaces, punctuation and case (catches split or quoted spellings, but also blocks commands that merely mention the name). Use it only for distinctive names, never for common ones like 'Documents'.",
   "private_folders": [
@@ -51,10 +51,10 @@
     "*/.git/config"
   ],
 
-  "_self_protected_file_names": "ASK before CHANGING (check C; reading is free) a file with this name in ANY folder. CLAUDE.md files are instructions Claude follows. Note: a shell command that only mentions such a name (e.g. a commit message) can ask too.",
+  "_self_protected_file_names": "ASK before CHANGING (check C; reading is free) a file with this name in ANY folder. CLAUDE.md files are instructions Claude follows. Mentioning such a name in a text is fine.",
   "self_protected_file_names": ["CLAUDE.md"],
 
-  "_self_protected_text": "ASK (check C) when a shell command that isn't read-only CONTAINS one of these texts. Fallback for spellings the guard can't resolve to a real path (paths built from variables, alias folder names). / and \\ are interchangeable. Keep the texts distinctive.",
+  "_self_protected_text": "ASK (check C) when a shell command CHANGES a place whose spelling contains one of these texts. Fallback for spellings the guard can't resolve to a real path (paths built from variables, alias folder names). / and \\ are interchangeable. Keep the texts distinctive.",
   "self_protected_text": [
     ".claude/settings",
     ".claude/hooks",
