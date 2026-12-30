@@ -64,6 +64,23 @@ The guard sees what Claude asks for, not what the browser ends up showing. It ca
 
 For sites that really matter, also keep them out of Claude's reach in Chrome itself, for example by installing the Claude extension only in a Chrome profile that isn't signed in to them.
 
+## Deleting folders
+
+Claude often deletes folders it made itself, such as old build results. That's fine inside your project, but a wrong path elsewhere can cost you your files. So the guard looks at where the folder is:
+
+| Folder | What the guard does |
+|---|---|
+| Something inside your project, or inside a folder you added to it | allows it |
+| Claude's own temp folder (`%TEMP%\claude`) | allows it |
+| Elsewhere in a temp folder (`%TEMP%`, `C:\Windows\Temp`, `C:\temp`, `C:\tmp`) | asks you |
+| A place the guard can't work out, for example because it's in a variable | asks you |
+| A whole project or added folder, its git history (`.git`), or a whole temp folder | blocks it |
+| Anywhere else | blocks it |
+
+An unanswered question about a deletion is [approved after a minute](#unanswered-questions). If you'd rather have these always wait for you, add `recursive_delete` to `auto_approve_never`.
+
+**Folders you added** are the ones listed under `permissions` → `additionalDirectories` in your own Claude settings (`~/.claude/settings.json`) or in the project's `.claude/settings.local.json`. A folder you add with `/add-dir` for one session only isn't listed in a file, so the guard doesn't know it and blocks deletions there, unless Claude's current folder is in it.
+
 ## What a question tells you
 
 ```
@@ -102,7 +119,7 @@ When the guard asks and you don't answer, the call is approved after 60 seconds,
 | `force_push` | replacing history on a git server | yes |
 | `unchecked` | a call the guard couldn't check completely | yes |
 | `config_problem` | any call while your config file has a mistake | yes |
-| `recursive_delete` | deleting a folder when the guard can't tell where it is | no |
+| `recursive_delete` | deleting a folder in a shared temp folder, or when the guard can't tell where it is | no |
 | `key_file` | a certificate file that couldn't be checked for a private key | no |
 | `commit_scan` | a commit that couldn't be scanned completely for secrets | no |
 
@@ -166,12 +183,21 @@ The plugin's `hooks/hooks.json` registers four hooks. Each runs `python -I -S` (
 | A. Private folders | Blocks reading, listing or changing the folders in `private_folders`, including through relative paths, junctions and symlinks |
 | B. Secret files | Blocks password, key and login files and folders; certificate-style files only if they really contain a private key, and it asks if it can't look inside. A bare name in a command that is no file in the current folder (`k.key` in program code) is ignored |
 | C. Self-protection | Asks before changing Claude's settings, installed plugins, the plugin's own folder, your guard config, `CLAUDE.md` files and git hooks. [How it tells a change from a mention](#how-self-protection-reads-a-command) |
-| D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks when the target can't be worked out. Variables set in the same command are looked up, but a target that depends on one only leads to a question, never to a block. Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
+| D. Folder deletion | Blocks deleting a whole folder outside the project, also inside `if`, `( )`, `{ }` or after `&`; asks in shared temp folders and when the target can't be worked out. [How it finds out where a folder is](#how-the-guard-finds-out-where-a-folder-is). Not recognized: `find -delete`, `xargs rm`, `robocopy /MIR` and deletes done by a script |
 | E. Dangerous commands | Blocks skipping git's safety checks, running a download straight in a shell, and formatting a disk; asks about force pushes and about `claude plugin disable / uninstall / marketplace remove`, when the command really runs them and doesn't just mention them |
 | F. Committing secrets | Scans what a `git commit` is about to save and blocks well-known key formats; asks if the scan can't finish. An early warning only: for every commit, also run a secret scanner such as gitleaks as a git hook |
 | G. Blocked websites | Blocks `navigate` and WebFetch when a site in `blocked_sites` appears anywhere in the address (`%`-codes and similar spellings are undone first), and `javascript_tool` when the code names it, also inside `browser_batch`. `*` works as a wildcard: `*.example.com` covers only the names under example.com |
 
 Where several checks fire, deny wins over ask. Each check is explained in the comments of `scripts/guard.py`.
+
+### How the guard finds out where a folder is
+
+- **The project** is the folder the session was started in (`CLAUDE_PROJECT_DIR`), with its git worktrees and the folders you added. The session's current folder counts too if it is somewhere else, or if it is a git repository of its own. The project's `.claude/settings.json` can't add folders, because it may come with a downloaded repository. A whole drive, or a folder that contains your home folder, is never accepted as an added folder.
+- **`cd` doesn't change what the project is.** After `cd C:/Other`, deleting `x` means `C:/Other/x`, which is blocked. The guard follows `cd`, `pushd`, `popd`, `cd -` and Bash's `( ... )`. After a `cd` it can't work out, it asks about relative paths.
+- **Everything in a folder** (`rm -rf x/*`) counts as the folder itself.
+- **Pipes in PowerShell**: for `Get-ChildItem x -Filter a* | Remove-Item -Recurse` the guard looks at `x`, also through `Where-Object`, `Sort-Object` and `ForEach-Object { Remove-Item $_.FullName -Recurse }`. If it doesn't understand the part before the pipe, it asks.
+- **Variables** set in the same command are looked up, but a target that depends on one only leads to a question, never to a block. Bash's `$TEMP`, `$TMP` and `$TMPDIR` stand for the temp folder unless the command changes them.
+- **Texts** that are only written to a file or used as a message are checked for clearly outside paths only.
 
 ### How self-protection reads a command
 

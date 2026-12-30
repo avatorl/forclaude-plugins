@@ -61,7 +61,8 @@ The kind (in brackets) is the name used in the config option `auto_approve_never
 | `private folder`, `command mentions/touches the private folder` | a folder the user marked as private in the guard's config | its content would be read into the conversation (and so sent to the AI service) or changed |
 | `credentials folder` | a folder where programs keep saved logins (SSH, AWS, Azure, GitHub) | someone with these can log in as you |
 | `secrets file`, `private key file` | a file meant for passwords or keys (.env, SSH key, key bundle) | passwords/keys exposed; must be changed afterwards |
-| `recursive delete outside the project` | deleting a whole folder outside the project | permanent loss of files |
+| `recursive delete outside the project` | deleting a whole folder outside the project and the folders added to it (ask instead of deny if the place is only known through a variable) | permanent loss of files |
+| `recursive delete of a whole project folder`, `…of a project's git history`, `…of a whole temp folder` | deleting a project itself, its saved history (`.git`), or everything in a temp folder that other programs use too | loss of the project, of all earlier versions, or of other programs' files |
 | `blocked site` | a website the user put off limits (`blocked_sites` in the guard's config), or an address or page script that mentions it | Claude could read or act in an account the user is signed in to there |
 | `git --no-verify`, `git commit -n`, `core.hooksPath` | saving/uploading work with the safety checks switched off | passwords or private folders uploaded unchecked |
 | `download piped …`, `download executed …` | running a script from the internet unseen | anything the script's author wants runs on your PC |
@@ -73,7 +74,7 @@ The kind (in brackets) is the name used in the config option `auto_approve_never
 | `command may change git hooks or git settings`, `edit to git hooks or git settings` (ask, `git_settings`) | changing the checks git runs before saving or uploading | those checks could be switched off |
 | `command may change Claude settings, hook scripts or git hooks`, `edit to Claude settings…` (ask, before version 1.4.0) | any of the four rows above | as above |
 | `git force push` (ask, `force_push`) | replacing history on the server | others' (or older) work lost on the server |
-| `recursive delete; can't tell where`, `…shared temp folder` (ask, `recursive_delete`) | deleting a folder whose location the guard can't work out | as delete above |
+| `recursive delete; can't tell where`, `…shared temp folder` (ask, `recursive_delete`) | deleting a folder whose location the guard can't work out, or one in a temp folder that all programs share | as delete above; in a temp folder usually small |
 | `key/certificate file … could not be checked`, `command uses a key/certificate file` (ask, `key_file`) | a certificate-style file the guard couldn't open to check | possible private key exposure |
 | `secret scan of this commit is incomplete` (ask, `commit_scan`) | the pre-save password scan couldn't finish | a secret might slip into history (unless a secret scanner such as gitleaks also runs as a git hook) |
 | `command disables or removes a Claude Code plugin` (ask, `plugin_disable`) | switching a plugin off from the command line | if it was this plugin, the guard and the log would stop |

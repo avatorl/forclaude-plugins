@@ -26,7 +26,8 @@
 #       hooks asks you first, so Claude can't quietly switch the guard off. Paths are "resolved": shortcut folders (Windows
 #       junctions) that point at the same files are recognized too. Reading those files, or mentioning them in a text, is
 #       allowed.
-#    D. Folder deletion: deleting a whole folder outside the project Claude is working in is blocked.
+#    D. Folder deletion: deleting a whole folder is blocked outside the project and the folders you added to it, and so is
+#       deleting a whole project or its git history. In shared temp folders it asks; in Claude's own temp folder it is fine.
 #    E. Dangerous commands: skipping git's safety checks, running a script straight from the internet, and formatting a
 #       disk are blocked. Overwriting history on a server ("force push") and switching a plugin off with the claude
 #       command line (which could switch this guard off) ask.
@@ -101,7 +102,7 @@ def canon(p):
 
 
 _HOME_VARS = ("$env:userprofile", "${env:userprofile}", "%userprofile%", "$env:home", "${home}", "$home", "~")
-_TEMP_VARS = ("$env:temp", "${env:temp}", "%temp%", "$tmpdir", "${tmpdir}", "/tmp")
+_TEMP_VARS = ("$env:temp", "${env:temp}", "%temp%", "$env:tmp", "${env:tmp}", "%tmp%", "/tmp")   # Bash's $TEMP: see fill_temp()
 
 
 # Longer Windows spellings of an ordinary path, and what they are shortened to.
@@ -423,10 +424,92 @@ def path_candidates(seg):
     return list(out)
 
 
+# cd and its other names at the start of a command part, also behind "then", "(", "{" or PowerShell's if (...) {
+_CD = re.compile(r"^\s*(?:(?:then|do|else|if|elif|while|until)\s+|[!({]\s*)*(?:(?:if|elseif|else|foreach|for|while|try|foreach-object|%)(?=[\s({])[^{}]*\{\s*)?"
+                 r"(cd|chdir|sl|set-location|pushd|push-location|popd|pop-location)(?=[\s.\\)}]|$)(.*)$", re.I | re.S)
+NOWHERE = "$?"   # stands for a folder that can't be known; resolve() gives None for it
+
+
 def cd_target(seg):
-    """If this part of the command changes the current folder (cd / Set-Location / pushd), return where to."""
-    m = re.match(r"^\s*(?:cd|pushd|set-location|sl|chdir)(?:\s+(?:-path|-literalpath)\b)?\s+(.+?)\s*$", seg, re.I)
-    return m.group(1).strip().strip("\"'") if m else None
+    """If this part of the command changes the current folder, return (how, where to): how is "cd", "push" or "pop"."""
+    m = _CD.match(seg)
+    if not m:
+        return None
+    verb = m.group(1).lower()
+    how = "pop" if verb.startswith("pop") else "push" if verb.startswith("push") else "cd"
+    rest = re.sub(r"\s*(?<![-=])\d?>.*$", "", m.group(2), flags=re.S)           # cd x 2>/dev/null
+    toks, skip = [], False
+    for w in words(rest.replace("\\ ", "\0")):                                # Bash: cd My\ Folder is one word
+        if skip or re.match(r"-\w", w):
+            skip = not skip and w.lower() in ("-erroraction", "-ea", "-stackname")
+        elif w != "--":
+            toks.append(w.replace("\0", " "))
+    if len(toks) > 1 and toks[0].lower() == "/d":                             # Command Prompt: cd /d D:\x
+        toks = toks[1:]
+    if not toks or not toks[0].strip(")}"):
+        return how, "~" if how == "cd" else NOWHERE                            # cd alone goes to the home folder
+    to = toks[0] if re.search(r"[({]", toks[0]) else toks[0].rstrip(")}")
+    return how, NOWHERE if to[0] in "(@+" else to
+
+
+class Place:
+    """The current folder while a command line is read from left to right. here = the folder; known is False after a cd that
+    couldn't be worked out (here is then the last known one); by_name is True if it was entered through a variable (cd "$S")."""
+
+    def __init__(self, here, powershell, known=True, by_name=False):
+        self.powershell, self.now = powershell, (here, known, by_name)
+        self.last, self.pushed, self.brackets = None, [], []       # for cd -, for popd, and for the end of ( ... )
+
+    here = property(lambda self: self.now[0])
+    known = property(lambda self: self.now[1])
+    by_name = property(lambda self: self.now[2])
+
+    def _open_brackets(self, seg):
+        """How many ( and ) of this part belong to another part. Those between quotes are text."""
+        opened = closed = 0
+        for c in re.sub(r"\"[^\"]*\"|'[^']*'|[^()]", "", seg):
+            if c == "(":
+                opened += 1
+            elif opened:
+                opened -= 1
+            else:
+                closed += 1
+        return opened, closed
+
+    def enter(self, seg, names=None):
+        """Take note of a cd at the start of a command part. True if there is one."""
+        if not self.powershell and "(" in seg:                     # Bash: what happens in ( ... ) ends with the bracket
+            self.brackets += [self.now] * self._open_brackets(seg)[0]
+        move = cd_target(seg)
+        if not move:
+            return False
+        (how, to), before = move, self.now
+        if how == "push":
+            self.pushed.append(before)
+        if how == "pop":
+            self.now = self.pushed.pop() if self.pushed else (self.here, False, False)
+        elif to == "-":
+            self.now = self.last or (self.here, False, False)
+        else:
+            path = resolve(to, self.here)
+            by_name = path is None or self.by_name and not is_absolute(to)
+            path = path or (resolve(names.fill_in(to), self.here) if names else None)
+            # A relative cd from an unknown folder leads to an unknown folder.
+            known = bool(path) and (self.known or is_absolute(to))
+            self.now = (path or self.here, known, by_name)
+        self.last = before
+        return True
+
+    def leave(self, seg):
+        """At the end of a command part: go back if it closes a Bash ( ... )."""
+        if not self.powershell and ")" in seg:
+            for _ in range(self._open_brackets(seg)[1]):
+                self.now = self.brackets.pop() if self.brackets else self.now
+
+
+def is_absolute(p):
+    """True if a path as typed says by itself where it is, whatever the current folder."""
+    return bool(re.match(r"[\"']?(?:[a-z]:|[/\\~$%])", p, re.I))
 
 
 # =====================================================================================================================
@@ -676,6 +759,13 @@ class Variables:
         looked_up = [self.known.get(self._key(m.group(1)), ("", set())) for m in _VARIABLE.finditer(text)]
         return set().union(*(kinds for value, kinds in looked_up if value is None))
 
+    def fill_temp(self, text):
+        """The text with Bash's $TEMP, $TMP and $TMPDIR replaced by the temp folder, unless the command gives them another
+        value. PowerShell has no such variables of its own: $tmp is anything there."""
+        if self.powershell or "$T" not in text and "${T" not in text:
+            return text
+        return _BASH_TEMP.sub(lambda m: m.group() if (m.group(1) or m.group(2)) in self.known else TEMP.replace("\\", "/"), text)
+
     def fill_in(self, text):
         """The text with every variable replaced whose value is known. Others stay as they are."""
         if "$" not in text or not self.known:
@@ -685,6 +775,9 @@ class Variables:
             v = self.known.get(self._key(m.group(1)), (None,))[0]
             return m.group() if v is None or ":" in m.group() else v
         return _VARIABLE.sub(value, text)
+
+
+_BASH_TEMP = re.compile(r"\$(?:(TMPDIR|TEMP|TMP)\b|\{(TMPDIR|TEMP|TMP)(?::?-[^{}]*)?\})")
 
 
 def bare(token):
@@ -1033,9 +1126,10 @@ def settings_use(seg, here, names, code=None, piped=()):
     return found
 
 
-def assignment(seg, here, names):
+def assignment(seg, here, names, pipe_follows=False):
     """If this command part gives a variable its value (S=C:/x, $s = 'C:/x', for f in ..., foreach ($f in ...)), remember it.
-    True if the part does nothing else."""
+    True if the part does nothing else. pipe_follows: the value goes through a pipe first ($s = 'a' | ForEach-Object ...), so
+    what the variable gets in the end isn't known."""
     m = re.match(r"\s*(?:for\s+(\w+)\s+in\b|foreach\s*\(\s*\$(\w+)\s+in\b)(.*)", seg, re.I | re.S)
     if m:
         # The loop variable takes one value after another, so only the places it may point at are remembered.
@@ -1060,7 +1154,8 @@ def assignment(seg, here, names):
         text = '"' + bare(joined.group(1)) + "/" + bare(joined.group(2)) + '"'
         toks = [text]
     simple = bool(toks) and not re.search(r"[(`]", toks[0]) and (not names.powershell or len(toks) == 1 and text[:1] in "\"'")
-    value = names.fill_in(bare(toks[0])) if simple else None if toks else ""
+    several = names.powershell and simple and re.search(r"[\"'],", toks[0])        # $s = 'a','b'
+    value = None if pipe_follows or several else names.fill_in(bare(toks[0])) if simple else None if toks else ""
     names.set(name, value, mentioned_kinds(toks[0] if simple else text, here, names))
     return len(toks) <= 1 and (simple or not toks)
 
@@ -1177,10 +1272,14 @@ def text_role(number, line, names):
 #  Recognizes the usual "delete a folder and everything in it" commands:
 #    rm -r / rm -rf (Linux style), Remove-Item -Recurse (PowerShell; also -Recurse:$true and short forms like -r),
 #    rd /s and rmdir /s (Windows Command Prompt).
-#  Allowed: targets inside the folder Claude is working in, and Claude's own temp area (%TEMP%\claude).
-#  Asks:    targets elsewhere in %TEMP%, or targets that can't be worked out (built from variables, after a "cd").
-#  Blocks:  everything else, and deleting the working folder itself.
+#  Allowed: targets inside the project or a folder you added to it, and in Claude's own temp folder (%TEMP%\claude).
+#  Asks:    targets elsewhere in a temp folder, or targets that can't be worked out (built from variables, after a "cd").
+#  Blocks:  everything else, and also a whole project or added folder, its git history (.git), and a whole temp folder.
+#           Deleting everything in a folder (rm -rf x/*) counts as deleting the folder.
+#  "cd" doesn't change what the project is: after cd C:/x, a delete of "y" is judged as C:/x/y.
 #  Targets are resolved, so a junction inside the project that points elsewhere is judged by where it really points.
+#  PowerShell can also hand the targets over with a pipe: Get-ChildItem x | Remove-Item -Recurse. They are then looked up in
+#  the part before the pipe (see piped_items()).
 #  Limits: deleting things INSIDE the project is allowed; wildcards and scripts are not fully understood.
 
 PS_RM = {"remove-item", "rm", "ri", "del", "erase", "rd", "rmdir"}
@@ -1188,7 +1287,7 @@ PS_VALUE_PARAMS = ("-include", "-exclude", "-filter", "-credential", "-stream", 
 
 
 def recursive_targets(seg, powershell):
-    """If this command part deletes recursively, return the list of targets (or ["."]), else None."""
+    """If this command part deletes recursively, return the list of targets (or [""] if it names none), else None."""
     toks = [t.rstrip(",") for t in words(seg, not powershell)]
     out = []
     for i, tok in enumerate(toks):
@@ -1206,7 +1305,7 @@ def recursive_targets(seg, powershell):
 
 
 def delete_targets(toks, powershell):
-    """The targets of one command, given as words, if it is a recursive delete (["."] if it names none), else None."""
+    """The targets of one command, given as words, if it is a recursive delete ([""] if it names none), else None."""
     if not toks:
         return None
     prog = toks[0].lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
@@ -1244,44 +1343,211 @@ def delete_targets(toks, powershell):
                 targets.append(a)
     if not rec:
         return None
-    return targets or ["."]
+    return targets or [""]
 
 
-def delete_check(target, cwd, cwd_known):
-    """Decision for one recursive-delete target (None = allowed). cwd_known is False after a "cd" that couldn't be
-    resolved: a relative target is then of unknown location."""
-    path = resolve(target, cwd)
-    if path is None or (not cwd_known and not re.match(r"^([a-z]:|[/\\~$%])", target, re.I)):
+# The temp folders that all programs share, and Claude's own one with its folder of sessions. None of them may be deleted whole.
+_WINDOWS, _DRIVE = os.environ.get("SystemRoot") or "C:/Windows", os.environ.get("SystemDrive") or "C:"
+TEMP_FOLDERS = tuple(dict.fromkeys((TEMP_ROOT, canon(_WINDOWS + "/Temp"), canon(_DRIVE + "/temp"), canon(_DRIVE + "/tmp"))))
+WHOLE_TEMP = (*TEMP_FOLDERS, CLAUDE_TEMP, CLAUDE_TEMP + "/s")
+
+
+def added_folders(project):
+    """The folders you added to the project (permissions.additionalDirectories) in your own settings, in the project's
+    settings.local.json, or in your organization's settings. The project's settings.json is left out on purpose: it can come
+    with a downloaded repository, which must not decide where Claude may delete. Folders added with /add-dir for one session
+    only are not in any file, so they are not known here."""
+    found = []
+    for folder, name in ((CLAUDE_DIR, "settings.json"), (project + "/.claude", "settings.local.json"),
+                         ((os.environ.get("ProgramFiles") or "C:/Program Files") + "/ClaudeCode", "managed-settings.json")):
+        try:
+            with open(f"{folder}/{name}", encoding="utf-8-sig") as f:
+                listed = json.load(f)["permissions"]["additionalDirectories"]
+            found += [resolve(config_path(p), project) for p in listed if isinstance(p, str) and p.strip()]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue                                               # no such file, or no such list in it
+    # A whole drive or a folder that holds your home folder is too much to be treated as a project.
+    return [p for p in found if p and not re.fullmatch(r"[a-z]:", p) and not inside(canon(HOME), p)]
+
+
+def worktrees(project):
+    """The project's git worktrees: more checkouts of the same repository in other folders (git worktree add). The repository
+    lists them, and each has a .git file that points back. Both must fit, so that a downloaded repository can't claim a folder."""
+    found, listed = [], project + "/.git/worktrees"
+    try:
+        for name in os.listdir(listed):
+            with open(f"{listed}/{name}/gitdir", encoding="utf-8") as f:
+                link = resolve(f.read().strip(), f"{listed}/{name}")               # <worktree>/.git
+            with open(link, encoding="utf-8") as f:
+                back = f.read().strip().removeprefix("gitdir:")
+            if resolve(back, os.path.dirname(link)) == canon(f"{listed}/{name}"):
+                found.append(os.path.dirname(link))
+    except (OSError, ValueError, TypeError):
+        pass                                                       # no worktrees, or one that is gone: those found so far count
+    return found
+
+
+@functools.lru_cache(maxsize=None)
+def project_folders(base):
+    """The folders Claude works in: the one the session was started in, its git worktrees, those you added, and the current one
+    of the session (base) if it is somewhere else or a git repository of its own. Things in them may be deleted, but not the
+    folders themselves."""
+    started_in = resolve(os.environ.get("CLAUDE_PROJECT_DIR") or "", base)     # Claude Code tells every hook
+    project = started_in or base
+    folders = [project, *worktrees(project), *added_folders(project)]
+    # Claude's shell stays in a subfolder after a cd. That doesn't make build/ a project, but a repository in there is one.
+    if (not any(inside(base, f) for f in folders) or os.path.lexists(base + "/.git")) and not inside(base, CLAUDE_TEMP):
+        folders.append(base)
+    return tuple(dict.fromkeys(folders))
+
+
+_EVERYTHING = re.compile(r"(?:/(?:\*+|\*\.\*|\.\*|\.\[!\.\]\*|\{\*,\.\*\}))+$")      # x/*, x/*.*, x/.*
+
+
+def delete_check(target, here, known, folders):
+    """Decision for one recursive-delete target (None = allowed). known is False after a "cd" that couldn't be resolved: a
+    relative target is then of unknown location. folders: see project_folders()."""
+    path = resolve(target, here)
+    if path is None or not (known or is_absolute(target)):
+        # A folder in Claude's own temp folder whose name holds a variable ("<scratchpad>/run-$n") is still in there.
+        sure = re.split(r"[$%`]", target)[0].replace("\\", "/")
+        parent = resolve(sure[:sure.rfind("/") + 1], here) if ".." not in target and (known or is_absolute(sure)) else None
+        if parent and inside(parent, CLAUDE_TEMP) and parent not in WHOLE_TEMP:
+            return None
         return "ask", f"recursive delete; can't tell where '{target}' is"
-    if path == cwd or not (inside(path, cwd) or inside(path, TEMP_ROOT)) or path == TEMP_ROOT:
-        return "deny", f"recursive delete outside the project: '{target}' ({path})"
-    if inside(path, TEMP_ROOT) and not inside(path, CLAUDE_TEMP) and not inside(path, cwd):
-        return "ask", Reason(f"recursive delete in the shared temp folder: '{target}'", (path,))
-    return None
+    whole = _EVERYTHING.sub("", path)
+
+    def of(what):
+        return Reason(f"recursive delete {what}: '{target}'", (path,))
+
+    if any(inside(f, whole) for f in folders):                     # one of the project folders is in what gets deleted
+        return "deny", of("of a whole project folder" if any(inside(whole, f) for f in folders) else "outside the project")
+    if whole in WHOLE_TEMP:
+        return "deny", of("of a whole temp folder")
+    if any(inside(path, f) for f in folders):
+        return ("deny", of("of a project's git history")) if re.search(r"/\.git(?:/objects|/refs)?$", whole) else None
+    if inside(path, CLAUDE_TEMP):
+        return None
+    if any(inside(path, t) for t in TEMP_FOLDERS):
+        return "ask", of("in the shared temp folder")
+    return "deny", of("outside the project")
 
 
-def delete_results(seg, cwd, here, known, by_name, names):
-    """Check D for one part of a command line. cwd = the project folder, here = the current folder at this point.
+# ---- Deletes that get their targets from a pipe ------------------------------------------------------------------------
+LISTS_FOLDER = {"get-childitem", "gci", "dir", "ls"}
+NAMES_ITEMS = {"get-item", "gi", "resolve-path", "rvpa", "convert-path"}
+LIST_OPTIONS = ("path", "literalpath", "filter", "include", "exclude", "depth", "attributes", "erroraction", "recurse", "directory",
+                "file", "force", "hidden", "readonly", "system", "name")
+LIST_SHORT = {"s": "recurse", "r": "recurse", "ad": "directory", "af": "file", "ah": "hidden", "ar": "readonly", "as": "system", "ea": "erroraction",
+              "lp": "literalpath", "pspath": "literalpath"}
+_PIPED_ITEM = re.compile(r"(?:\$\()?\$(?:_|psitem)(?:\.(?:fullname|pspath|path))?\)?", re.I)      # $_, $_.FullName, $($_.FullName)
+_QUOTED_OR_VAR = r"(?:\"[^\"]*\"|'[^']*'|\$\w+)"
+_LITERAL_LIST = re.compile(rf"[\s@(]*({_QUOTED_OR_VAR}(?:\s*,\s*{_QUOTED_OR_VAR})*)[\s)]*")
+
+
+def some_of(paths):
+    """The same paths after a filter: of "everything in x" only something is left."""
+    return [_EVERYTHING.sub("", p.replace("\\", "/")) + "/[some items]" if _EVERYTHING.search(p.replace("\\", "/")) else p for p in paths]
+
+
+def list_call(args, names):
+    """The words of a Get-ChildItem or Get-Item as {option: [values]}; "path" holds what it looks at. None if there is a word
+    this script doesn't understand."""
+    out, option, more = {}, None, False                            # more: a comma says that the list goes on
+    for word in args:
+        if re.match(r"\d?>", word):                                # 2>$null
+            continue
+        if word.startswith(",") and not more:
+            return None
+        if re.match(r"-[a-z]", word, re.I) and not more:
+            name, _, value = word[1:].lower().rstrip(")}").partition(":")
+            fits = [LIST_SHORT[name]] if name in LIST_SHORT else [o for o in LIST_OPTIONS if o == name] or [
+                o for o in LIST_OPTIONS if o.startswith(name)]
+            if len(fits) != 1 or value:
+                return None
+            out.setdefault(fits[0], [])
+            option = fits[0] if LIST_OPTIONS.index(fits[0]) < LIST_OPTIONS.index("recurse") else None
+            continue
+        if not option and not more:
+            option = "filter" if "path" in out or "literalpath" in out else "path"      # the first word is the folder, the second a filter
+        values = [names.fill_in(bare(v)) for v in re.findall(r"(?:\"[^\"]*\"|'[^']*'|[^,\"'])+", word)]
+        out.setdefault(option, []).extend(v for v in values if v)
+        more = word.endswith(",")
+        last = option
+        option = last if more else None
+    return out
+
+
+def piped_items(seg, piped, names):
+    """What a part of a PowerShell command hands on through a pipe, as (paths, sure). paths is None if that can't be told, sure
+    is False if a variable is involved. piped: what this part itself got from a pipe, or None.
+        Get-ChildItem x -> x/*        Get-ChildItem x -Filter a* -> x/a*        ... | Where-Object {...} -> x/[some items]"""
+    unknown, seg = (None, False), join_paths(seg)
+    sure = names.fill_in(seg) == seg
+    texts = _LITERAL_LIST.fullmatch(seg)
+    if texts and not piped:                                        # 'C:/x', $y | Remove-Item -Recurse
+        return [names.fill_in(bare(t)) for t in re.findall(_QUOTED_OR_VAR, texts.group(1))], sure
+    commands = [c for c in commands_in(seg, names) if c[0]]
+    if not commands:
+        return unknown
+    prog, args = commands[-1]
+    low = " ".join(args).lower()
+    if piped:
+        paths, was_sure = piped
+        if paths is None:
+            return unknown
+        if prog in ("where-object", "where", "?") or prog in ("select-object", "select") and re.match(r"-(?:first|last|skip|index)\b", low):
+            return some_of(paths), was_sure
+        same = prog in ("sort-object", "sort") or prog in ("select-object", "select") and re.fullmatch(r"-exp\w*\s+fullname\s*", low)
+        return (paths, was_sure) if same else unknown
+    call = list_call(args, names) if prog in LISTS_FOLDER | NAMES_ITEMS else None
+    if call is None or "name" in call:                             # -Name gives names without their folder
+        return unknown
+    folders = call.get("path", []) + call.get("literalpath", [])
+    if prog in NAMES_ITEMS:
+        return (folders or None), sure
+    chosen = call.get("filter", []) + call.get("include", [])
+    paths = []
+    for folder in folders or ["."]:
+        if re.search(r"[*?]", folder):                             # Get-ChildItem x/a*: the folder already says which ones
+            paths.append(folder)
+        else:
+            paths += [f"{folder}/{name}" for name in chosen or ["*"]]
+    return (some_of(paths) if "exclude" in call or "attributes" in call else paths), sure
+
+
+def delete_results(seg, here, known, by_name, names, base, only_text=False, piped=None):
+    """Check D for one part of a command line. here = the current folder at this point, base = the current folder of the
+    session, piped = what a pipe hands to this part (see piped_items()), or None. only_text: the part only might be a command.
+    Such a text says nothing about where it would run, so only paths that are clearly outside count: the current folder is
+    treated like a project.
     A folder that is only known through a variable (S=C:/x; rm -rf "$S/y") is looked up. As the variable might have
     another value than the text suggests, such a target never blocks: at worst you are asked."""
-    filled = names.fill_in(seg)
-    targets = recursive_targets(filled, names.powershell)
+    targets = recursive_targets(names.fill_in(seg), names.powershell)
     if not targets:
         return []
-    if filled == seg and not by_name and "$" not in seg:
-        return [r for r in (delete_check(x, here, known) for x in targets) if r]
-    literal = recursive_targets(seg, names.powershell) or []
-    results = [r for r in (delete_check(x, here, known and not by_name) for x in literal) if r and r[0] == "deny"]
-    for x in targets:
-        path = resolve(x, here) if known else None
-        start = re.split(r"[$%`]", x)[0]
-        if path is None and start.endswith(("/", "\\")) and ".." not in x and inside(resolve(start, here) or "", CLAUDE_TEMP + "/s"):
-            continue                                           # some folder inside Claude's own temp area
-        r = delete_check(path or x, cwd, known)
-        if r and r[0] == "deny":
-            results.append(("ask", Reason(f"recursive delete outside the project: '{x}'", (path,) if path else ())))
-        elif r:
-            results.append(r)
+    literal, results = recursive_targets(seg, names.powershell) or [], []
+    folders = (*project_folders(base), here) if only_text else project_folders(base)
+    for x in dict.fromkeys(targets):
+        paths, sure = [x or "."], x in literal                     # also for $HOME and the like: they have only one value
+        if piped and (not x or _PIPED_ITEM.fullmatch(x)):
+            paths, sure = piped
+            if paths is None:
+                results.append(("ask", "recursive delete; can't tell where the items from the pipe are"))
+                continue
+            if x and re.search(r"\bif\b", seg, re.I):              # ForEach-Object { if (...) { Remove-Item $_ -Recurse } }
+                paths = some_of(paths)
+        for p in paths:
+            if only_text and not is_absolute(p) and (resolve(p, here) or "").startswith(here + "/"):
+                continue                                           # "rm -rf .git" in a document
+            r = delete_check(p, here, known, folders)
+            if r and r[0] == "deny":
+                if sure and (is_absolute(p) or not by_name):
+                    r = "deny", Reason(f"{r[1]} ({r[1].places[0]})", r[1].places)
+                else:
+                    r = "ask", r[1]
+            if r:
+                results.append(r)
     return results
 
 
@@ -1413,13 +1679,13 @@ def commits_worktree(args):
 def git_commits(cmd, cwd, powershell, depth=0):
     """Find every 'git ... commit ...' in the command. Yields (repo_or_None, scan_worktree, scan_untracked).
     repo is None when the folder can't be worked out (it depends on a variable)."""
-    here, known = cwd, True
+    place = Place(cwd, powershell)
     added = False
     for seg in split_command(join_lines(cmd, powershell)):
-        t = cd_target(seg)
-        if t is not None:
-            r = resolve(t, here)
-            here, known = (r, True) if r else (here, False)
+        moves = place.enter(seg)
+        here, known = place.here, place.known
+        place.leave(seg)
+        if moves:
             continue
         w = words(seg, not powershell)
         for i, tok in enumerate(w):
@@ -1587,7 +1853,7 @@ def check_command(cmd, cwd, powershell):
     if name:
         results.append(("deny", f"command mentions the private folder {name}"))
     results += [("deny", why) for rx, why in DANGEROUS if re.search(rx, low)]
-    results += check_shell(cmd, cwd, powershell)
+    results += check_shell(cmd, cwd, powershell, cwd)
     results = merged(results)
     if ("ask", COMMAND_REASON[SETTINGS]) in results:         # a certain change says more than "can't tell"
         results = [r for r in results if r != ("ask", COMMAND_REASON[UNCLEAR])]
@@ -1626,9 +1892,11 @@ def add_part(results, start, seg):
             results[i] = decision, Reason(why, getattr(why, "places", ()), part)
 
 
-def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=None, denies=False):
+def check_shell(cmd, cwd, powershell, base, depth=0, seen=None, deadline=None, names=None, denies=False, start=(True, False)):
     """The checks that look at each part of a command line. Calls itself for quoted commands and for texts inside the
     command; depth, seen and deadline then say how deep it is, which pieces were already checked, and when to stop.
+    cwd: the current folder where the command starts, start: whether it is known and was entered through a variable (see
+    Place). base: the current folder of the session, which stays the same however deep it goes.
     names: what the variables stand for. denies: the text only might be a command (a document, a message), so
     only findings that block count, and nothing in it raises a question."""
     results, later = [], []
@@ -1640,33 +1908,32 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
     names.functions |= {a or b for a, b in re.findall(r"\bfunction\s+([\w-]+)|(?:^|[\s;])([\w-]+)\s*\(\)\s*\{", line.lower())}
     names.writes = names.writes or bool(names.functions and _WRITES_VARIABLE.search(line))
     runs_text = bool(_RUNS_TEXT.search(line))
-    # here = the current folder at this point. by_name: it was entered through a variable (cd "$S").
-    here, known, by_name = cwd, True, False
+    place = Place(cwd, powershell, *start)
     offset, handed_on = 0, set()
+    # items: what a pipe hands to the next part. each: the same for a ForEach-Object { ... } that goes on over several parts,
+    # braces: how many of its { are still open.
+    items, each, braces = None, None, 0
     # At the deepest level quoted text isn't opened any further, so there every separator counts, quoted or not.
     for seg in (split_command(line) if depth < 2 else SEGMENT.split(line)):
         # A single | in front of this part hands on what the part before it lists; PowerShell calls each item $_.
         if not (offset and line[offset - 1] == "|" and line[max(0, offset - 2):offset] != "||"):
-            handed_on = set()
+            handed_on, items = set(), None
         names.known["_"] = (None, handed_on)
         end, first_new = offset + len(seg), len(results)
         offset = end + (2 if line[end:end + 2] in ("&&", "||") else 1)
+        as_typed, seg = seg, seg if denies else names.fill_temp(seg)
         if time.monotonic() > deadline:
             results.append(("ask", "this command is too long to check completely"))
             named = [] if denies else [k for k in text_kinds(line) if k == SETTINGS]
             if named:
                 results.append(("ask", Reason(f"command names {WHAT[SETTINGS]} and could not be checked to the end", named[0].places)))
-            add_part(results, first_new, seg)
+            add_part(results, first_new, as_typed)
             break
-        t = cd_target(seg)
-        if t is not None:
-            r = resolve(t, here)
-            by_name = r is None
-            r = r or resolve(names.fill_in(t), here)
-            here, known = (r, True) if r else (here, False)
+        moves = place.enter(seg, names)
+        here, known, by_name = place.now
         # A/B: look at every word that could be a path, resolved against the current folder at that point.
         paths = [p for p in (resolve(c, here) for c in path_candidates(seg)) if p]
-        if t is None:
+        if not moves:
             paths.append(here)  # a command run INSIDE a private or secret place counts as touching it
         for p in paths:
             name = protected_path(p)
@@ -1682,18 +1949,25 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
                 uses = "command uses a " if r[0] == "ask" else "command touches a "
                 results.append((r[0], Reason(uses + r[1], getattr(r[1], "places", ()))))
         # D: recursive deletes
-        results += delete_results(seg, cwd, here, known, by_name, names)
+        if items and re.search(r"(?:%|\bforeach(?:-object)?)\s*\{", seg, re.I):
+            each, braces = items, 0
+        results += delete_results(seg, here, known, by_name, names, base, denies, items or each)
+        items = piped_items(seg, items, names) if line[end:end + 1] == "|" and line[end:end + 2] != "||" else None
+        if each:
+            shown = re.sub(r"\"[^\"]*\"|'[^']*'", "", seg)
+            braces += shown.count("{") - shown.count("}")
+            each = each if braces > 0 else None
         progs = []
         view = join_paths(seg) if names.powershell else seg
         if not denies:
             # C: changes to Claude's settings, instruction files and git's settings
-            only_sets = assignment(view, here, names)
+            only_sets = assignment(view, here, names, line[end:end + 1] == "|" and line[end:end + 2] != "||")
             code = None
             for n in map(int, re.findall(r"<<text(\d+)", seg)):
                 text, expands = texts[n]
                 role = text_role(n, line, names)
                 if role == "shell":
-                    results += check_shell(text, here, powershell, depth, seen, deadline, names)
+                    results += check_shell(text, here, powershell, base, depth, seen, deadline, names, start=(known, by_name))
                     continue
                 if role == "code":
                     code = (code or "") + text
@@ -1703,7 +1977,8 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
                     results += settings_reasons(unclear(mentioned_kinds(text, here, names)), text)
                 if expands:                                        # $( ... ) in the text is carried out right away
                     for inner in _NESTED.findall(text):
-                        results += check_shell(inner, here, powershell, depth + 1, seen, deadline, names) if depth < 2 else []
+                        if depth < 2:
+                            results += check_shell(inner, here, powershell, base, depth + 1, seen, deadline, names, start=(known, by_name))
                 later.append((text, here))
             if not only_sets:
                 results += settings_reasons(settings_use(view, here, names, code, handed_on), code)
@@ -1724,13 +1999,15 @@ def check_shell(cmd, cwd, powershell, depth=0, seen=None, deadline=None, names=N
                     continue
                 w = w if only_text else re.sub(r"^\w+=", "", w)      # C="rm x"; eval $C
                 for ps in (powershell, not powershell):
-                    if (w, here, ps, only_text) not in seen:
-                        seen.add((w, here, ps, only_text))
-                        results += check_shell(w, here, ps, depth + 1, seen, deadline, None if only_text else names, only_text)
-        add_part(results, first_new, seg)
+                    if (w, here, known, ps, only_text) not in seen:
+                        seen.add((w, here, known, ps, only_text))
+                        results += check_shell(w, here, ps, base, depth + 1, seen, deadline, None if only_text else names, only_text,
+                                               (True, False) if only_text else (known, by_name))
+        add_part(results, first_new, as_typed)
+        place.leave(seg)
     # The texts last: they can be long, and the commands themselves matter more if the time runs out.
     for text, at in later:
-        results += check_shell(text, at, powershell, depth, seen, deadline, None, True)
+        results += check_shell(text, at, powershell, base, depth, seen, deadline, None, True)
     if denies:
         # Running out of time is still worth a question: a part of the text was not looked at.
         return [r for r in results if r[0] == "deny" or "too long" in r[1]]
@@ -1960,9 +2237,12 @@ def deny_hint(reason):
         return ("The user has put this website off limits. Do not open it another way (links, redirects, search "
                 "results, scripts, shell commands, another browser) and do not use a tab that already shows it; ask the "
                 "user. An address that only mentions the site, such as a web search for its name, is blocked too.")
+    if "recursive delete of" in reason:
+        return ("This would delete a whole project, its git history or a whole temp folder. Delete only the folders in it that "
+                "are no longer needed, by name, or ask the user to do it.")
     if "recursive delete" in reason:
-        return ("Recursive deletes are only allowed inside the project folder. Delete specific files, or ask the "
-                "user to delete this folder.")
+        return ("Recursive deletes are only allowed inside the project, the folders the user added to it, and Claude's own temp "
+                "folder. Delete specific files, or ask the user to delete this folder.")
     if reason.startswith("download"):
         return ("Download to a file first, read it, then run it separately. If the 'pipe' is only text inside a "
                 "quoted search pattern, change the pattern. Retrying unchanged will be blocked again.")

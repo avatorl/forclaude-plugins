@@ -14,6 +14,7 @@ import json, os, shutil, subprocess, sys, tempfile, time
 PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SCRIPTS = os.path.join(PLUGIN, "scripts")
 os.environ["GUARD_AND_AUDIT_CONFIG"] = os.path.join(PLUGIN, "tests", "test_config.json")  # before guard is imported
+os.environ.pop("CLAUDE_PROJECT_DIR", None)             # set when Claude Code runs the tests; the tests choose their own project
 sys.path.insert(0, SCRIPTS)
 import guard  # noqa: E402
 
@@ -379,7 +380,8 @@ ps("ask", r"Set-Content $env:USERPROFILE\.claude\plugins\installed_plugins.json 
 ps("ask", r"Set-Content $base\.claude\guard-and-audit\guard.config.json '{}'")
 
 # ---- Recursive delete ------------------------------------------------------------------------------------------------
-ps("deny", r"Remove-Item -Recurse:$true C:\Windows\Temp\x")
+ps("ask", r"Remove-Item -Recurse:$true C:\Windows\Temp\x")
+ps("deny", r"Remove-Item -Recurse:$true C:\Windows\x")
 ps(None, r"Remove-Item -Recurse:$false C:\Windows\Temp\x")
 ps(None, r"Remove-Item -Recurse .\build")
 sh("deny", "rm -rf /c/Users/someone/Documents")
@@ -397,6 +399,126 @@ ps(None, r"if (Test-Path .\build) { Remove-Item -Recurse .\build } else { Copy-I
 sh(None, "rm -rf \\\n ./build")                                                          # written over two lines
 sh(None, "echo then rm the file")
 sh(None, "ls missing 2>&1")
+
+# "cd" doesn't change what the project is
+ELSE = "/c/Users/someone"
+for c in (f"cd {ELSE} && rm -rf Documents", f"cd {ELSE}; rm -rf {ELSE}/Documents", f"(cd {ELSE} && rm -rf Documents)",
+          f"cd {ELSE} 2>/dev/null; rm -rf Documents", f"cd {ELSE} && cd sub && rm -rf x", f"pushd {ELSE}; rm -rf Documents",
+          f"if cd {ELSE}; then rm -rf Documents; fi", "cd && rm -rf Documents", "cd ~ && rm -rf .claude/projects",
+          f"cd {ELSE} && bash -c 'rm -rf Documents'", f"cd /tmp && cd - && rm -rf {ELSE}", "cd $HOME && rm -rf x",
+          f"cd {ELSE} && rm -rf *", f"bash <<'EOF'\ncd {ELSE}\nrm -rf Documents\nEOF"):
+    sh("deny", c)
+sh("deny", "cd .. && rm -rf other", r"D:\Elsewhere")
+for c in ("$HOME/x", "~/x", '"$HOME"', "%USERPROFILE%/x", "C:/"):
+    sh("deny", f"rm -rf {c}")
+ps("deny", r"Remove-Item -Recurse $env:USERPROFILE\x")
+for c in ("cd build && ls; rm -rf ../build", "cd build && rm -rf .", f"(cd {ELSE} && ls); rm -rf build", "cd build && rm -rf *",
+          f"pushd {ELSE}; ls; popd; rm -rf build", f"cd {ELSE}; cd -; rm -rf build", f"cd {PROJECT.replace(chr(92), '/')} && rm -rf build",
+          "cd 'a b' && rm -rf x", "cd a\\ b && rm -rf x", "cd build || exit 1; rm -rf x"):
+    sh(None, c)
+for c in ("cd $X && rm -rf build", "cd $X; cd sub; rm -rf build", "popd; rm -rf build", f"S={ELSE}; cd $S; cd sub; rm -rf x",
+          "cd $(git rev-parse --show-toplevel) && rm -rf build", 'cd $X && bash -c "rm -rf build"'):
+    sh("ask", c)
+for c in (r"Set-Location C:\Users\someone; Remove-Item -Recurse Documents", r"Push-Location C:\Users\someone; Remove-Item -Recurse Documents",
+          r"if (Test-Path x) { cd C:\Users\someone; Remove-Item -Recurse Documents }",
+          r"Set-Location -LiteralPath 'C:\Users\someone' -ErrorAction Stop; Remove-Item -Recurse Documents"):
+    ps("deny", c)
+ps(None, f"Set-Location '{PROJECT}' -ErrorAction Stop; Remove-Item -Recurse build")
+ps(None, r"Push-Location C:\Users\someone; ls; Pop-Location; Remove-Item -Recurse build")
+ps("ask", r"foreach ($d in $dirs) { cd $d; Remove-Item -Recurse bin }")
+# a document or script that is only written down doesn't run here
+sh(None, "cd /c/Other; cat > notes.md <<'EOF'\nrm -rf build\nEOF")
+sh(None, "cat > notes.md <<'EOF'\nrm -rf .git *\nEOF")
+sh(None, 'cat > run.sh <<\'EOF\'\nTMP=$(mktemp -d)\nrm -rf "$TMP"\nEOF')
+sh("deny", f"cat > notes.md <<'EOF'\nrm -rf {ELSE}\nEOF")
+
+# whole projects, their git history, and whole temp folders
+P = PROJECT.replace("\\", "/")
+for c in ("rm -rf .", "rm -rf *", "rm -rf ./*", f"rm -rf {P}", f"rm -rf {P}/*", f"rm -rf {P}/..", "rm -rf .git", "rm -rf .git/*",
+          "rm -rf sub/.git", f"rm -rf {P}/.git/objects", "rm -rf /tmp", "rm -rf /tmp/*", "rm -rf %TEMP%", "rm -rf %TEMP%/claude",
+          "rm -rf %TEMP%/claude/s", 'rm -rf "$TEMP"', "rm -rf /c/Windows/Temp", "cd /tmp && rm -rf .", "cd /tmp && rm -rf *"):
+    sh("deny", c)
+for c in ("rm -rf build/*", "rm -rf .github", "rm -rf .git/rebase-merge", "rm -rf */bin"):
+    sh(None, c)
+
+# temp folders: Claude's own is free, the others ask
+OWN = guard.CLAUDE_TEMP + "/s/1/scratchpad"
+for c in (f"cd {OWN}/x && ls; rm -rf {OWN}/x", f"cd {OWN}/x && rm -rf .", f"cd {OWN} && rm -rf *", f"rm -rf {OWN}/*", f"rm -rf {OWN}/x/.git",
+          f'S={OWN}; rm -rf "$S/run-$m"', f'S={OWN}; rm -rf "$S/a/$m-x"', 'rm -rf "$TEMP/claude/s/1/x"'):
+    sh(None, c)
+for c in ("rm -rf /tmp/ide /tmp/chk", "cd /tmp/ide && rm -rf bin .git; rm -rf /tmp/ide /tmp/chk", 'rm -rf "$TEMP/x"', 'rm -rf "${TMP}/x"',
+          "rm -rf ${TMPDIR:-/tmp}/x", "rm -rf /c/temp/x", "rm -rf /c/Windows/Temp/x", f'S={OWN}; rm -rf "$S/../$m"',
+          f'rm -rf "{guard.CLAUDE_TEMP}/s/$m"', "TMP=$(x); rm -rf $TMP", "tmp=$(x); rm -rf $tmp"):
+    sh("ask", c)
+sh(None, 'TMP=$(mktemp -d); rm -rf "$TMP"')
+sh(None, 'tmpdir=$(mktemp -d); rm -rf "$tmpdir"')
+kinds("recursive_delete", f'TMP={ELSE}; rm -rf "$TMP/x"')                                  # another value than the temp folder
+ps("ask", r"Remove-Item -Recurse $env:TMP\x")
+ps("ask", r"Remove-Item -Recurse $tmp")                                                    # any variable, in PowerShell
+
+# PowerShell: the targets come from a pipe
+WIN = OWN.replace("/", "\\")
+DEL = "Remove-Item -Recurse -Force"
+for c in (f"Get-ChildItem {WIN} -Directory -Filter 'profile-*' | {DEL} -Confirm:$false", f"$S='{WIN}'; Get-ChildItem $S -Directory | {DEL}",
+          f"Get-ChildItem . -Recurse -Directory -Filter bin | {DEL}", f"gci -r -Include bin, obj | {DEL}", f"gci src, lib -Filter x* | {DEL}",
+          f"Get-ChildItem . -Recurse | Where-Object Name -eq '__pycache__' | {DEL}", f"gci build | {DEL}", f"'build', 'out' | {DEL}",
+          f"gci build | ForEach-Object {{ {DEL} $_.FullName }}", f"gci build | % {{ $_.Name; {DEL} $_.FullName }}", f"gi build | {DEL}",
+          f"gci . | % {{ if ($_.Name -like 'x*') {{ {DEL} $_.FullName }} }}", f"gci .\\build\\* | Sort-Object Name | {DEL}",
+          f"if (Test-Path build) {{ gci build 2>$null | {DEL} }}"):
+    ps(None, c)
+for c in (rf"Get-ChildItem C:\Users\someone\Documents | {DEL}", rf"gci C:\Users\someone -Filter Doc* | {DEL}", f"gci . | {DEL}", f"gci | {DEL}",
+          f"gci . -Directory | {DEL}", rf"gci C:\Users\someone\x | % {{ {DEL} $_.FullName }}", rf"'build', 'C:\Other' | {DEL}", f"gci $env:TEMP | {DEL}",
+          rf"Get-Item C:\Other | {DEL}", f"gci . -Force -Recurse -Filter .git | {DEL}", rf"cd C:\Other; gci -Filter x* | {DEL}", DEL,
+          rf"powershell -c 'gci C:\Other | {DEL}'"):
+    ps("deny", c)
+for c in (f"$d | {DEL}", f"gci $d | {DEL}", f"gci $env:TEMP -Filter 'vss-*' | {DEL}", f"Get-Stuff | {DEL}", f"gci build -Name | {DEL}",
+          rf"$p='C:\Other'; gci $p -Filter x* | {DEL}", f"gci (Get-Place) | {DEL}", f"gci build | % {{ {DEL} $_.Name }}",
+          f"$d = 'a','b' | % {{ gci \"C:\\Other\\$_\" -Filter x* }}\n$d | {DEL}", rf"$d = 'a','C:\Other'; {DEL} $d",
+          rf"$d = 'a' | % {{ 'C:\Other' }}; {DEL} $d", f"'a','b' | % {{ gci \"$_\\out\" }} | {DEL}", rf"gci a , C:\Other | {DEL}"):
+    ps("ask", c)
+
+# where the session was started, folders the user added, and a current folder somewhere else
+MAIN, ADDED, REPO_IN = os.path.join(WORK, "main"), os.path.join(WORK, "added"), os.path.join(WORK, "main", "repo")
+for folder in (os.path.join(MAIN, ".claude"), os.path.join(MAIN, "sub"), os.path.join(REPO_IN, ".git"), ADDED):
+    os.makedirs(folder)
+with open(os.path.join(MAIN, ".claude", "settings.local.json"), "w", encoding="utf-8") as f:
+    json.dump({"permissions": {"additionalDirectories": ["../added", "C:/", "~", 5]}}, f)
+with open(os.path.join(MAIN, ".claude", "settings.json"), "w", encoding="utf-8") as f:
+    json.dump({"permissions": {"additionalDirectories": ["C:/FromTheRepository"]}}, f)
+os.environ["CLAUDE_PROJECT_DIR"] = MAIN
+guard.project_folders.cache_clear()
+SUB, M, A = os.path.join(MAIN, "sub"), MAIN.replace("\\", "/"), ADDED.replace("\\", "/")
+for c in ("rm -rf ../other", f"rm -rf {M}/other", f"rm -rf {A}/x", "cd .. && rm -rf sub", "rm -rf ."):
+    sh(None, c, SUB)
+for c in (f"rm -rf {M}", "rm -rf ..", f"rm -rf {A}", f"rm -rf {A}/*", f"rm -rf {A}/.git", "rm -rf /c/Users/someone/x", "rm -rf ~/x",
+          "rm -rf /c/FromTheRepository/x"):
+    sh("deny", c, SUB)
+# a git worktree of the project belongs to it, but only if it points back
+TREE, FAKE = os.path.join(WORK, "tree"), os.path.join(WORK, "fake")
+for name, folder in (("tree", TREE), ("fake", FAKE)):
+    listed = os.path.join(MAIN, ".git", "worktrees", name)
+    os.makedirs(listed)
+    os.makedirs(folder)
+    with open(os.path.join(listed, "gitdir"), "w", encoding="utf-8") as f:
+        f.write(folder.replace("\\", "/") + "/.git\n")
+    with open(os.path.join(folder, ".git"), "w", encoding="utf-8") as f:
+        f.write(f"gitdir: {M if name == 'tree' else 'D:/another'}/.git/worktrees/{name}\n")
+guard.project_folders.cache_clear()
+sh(None, "cd ../../tree && rm -rf bin", SUB)
+sh("deny", f"rm -rf {TREE}".replace("\\", "/"), SUB)
+if guard.canon(FAKE) in guard.project_folders(guard.canon(SUB)) or guard.canon(TREE) not in guard.project_folders(guard.canon(SUB)):
+    failures.append(f"worktrees: {guard.project_folders(guard.canon(SUB))}")
+sh("deny", "rm -rf .", REPO_IN)                                                            # a repository inside the project
+sh("deny", f"rm -rf {M}/repo", REPO_IN)
+sh(None, "rm -rf build", r"D:\Elsewhere")                                                  # Claude Code let the session move there
+sh("deny", "rm -rf .", r"D:\Elsewhere")
+del os.environ["CLAUDE_PROJECT_DIR"]
+guard.project_folders.cache_clear()
+# a downloaded repository's folder is scanned for the commit that is made there, also behind a bracket
+for cmd, want in (("(cd /d/a && ls); git commit -m x", "d:/x"), ("(cd /d/a && git commit -m x)", "d:/a"), ("cd /d/a; cd b; git commit -m x", "d:/a/b"),
+                  ("pushd /d/a; popd; git commit -m x", "d:/x"), ("cd $X; git commit -m x", None)):
+    got = [c[0] for c in guard.git_commits(cmd, "d:/x", False)]
+    print(f"ok   commit folder of {cmd!r}: {want}") if got == [want] else failures.append(f"commit folder of {cmd!r}: expected {want}, got {got}")
 
 # ---- Quotes, line continuations, commands inside commands ------------------------------------------------------------
 sh(None, 'grep "a|b" ~/.claude/settings.json')                                            # | is text, not a pipe
