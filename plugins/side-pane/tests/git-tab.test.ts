@@ -7,7 +7,7 @@ import { expect, mock, test } from 'claude-code/testing'
 // one commit not pushed, never released, connected to GitHub.
 const START = {
   branch: 'main', branches: ['main'], upstream: 'origin/main', behind: 0, ahead: 1, tag: '', status: '',
-  isOffline: false, own: 0, unpushed: 'abc1234', parents: 'aaa111 bbb222', setAside: '', conflict: false, isStaged: false,
+  isOffline: false, hasRemote: true, own: 0, unpushed: 'abc1234', parents: 'aaa111 bbb222', setAside: '', conflict: false, isStaged: false,
 }
 
 // Answers git from that description and records every command. Tests change `git` as they go.
@@ -28,8 +28,8 @@ const repo = (on: any, over: Partial<typeof START> = {}) => {
       : line.includes('--no-merged') ? git.setAside
       : line.includes('for-each-ref') ? git.branches.join('\n')
       : line.includes('--left-right') ? `${git.behind}\t${git.ahead}`
-      : line.endsWith(' get-url origin') ? 'https://github.com/a/b.git'
-      : line.endsWith(' remote') ? 'origin'
+      : line.endsWith(' get-url origin') ? (git.hasRemote ? 'https://github.com/a/b.git' : '')
+      : line.endsWith(' remote') ? (git.hasRemote ? 'origin' : '')
       : line.includes(' describe ') ? git.tag
       : line.includes('--parents') ? git.parents
       : line.includes('--not --remotes') ? git.unpushed
@@ -137,6 +137,22 @@ test('z pressed twice starts the releaser agent', async ($, on) => {
   expect(types()).toEqual([])
   await ui.key({ key: 'z' })
   expect(types()).toEqual(['side-pane:releaser'])
+})
+
+test('offers no push and no release for a project that is only on this PC, and says why', async ($, on) => {
+  const { did, toasts } = repo(on, { hasRemote: false, upstream: '', tag: 'v1.0.0' })
+  const { types } = agents(on)
+  const ui = await open($)
+  await shows(ui, /Not pushed: not connected to GitHub/)
+  await shows(ui, /1 commit since v1.0.0/)
+  await shows(ui, /Next: nothing to do/)
+  await hides(ui, /p push/)
+  await hides(ui, /z release/)
+  for (const key of ['p', 'p', 'z', 'z']) await ui.key({ key })
+  expect(did('git push')).toEqual([])
+  expect(types()).toEqual([])
+  expect(toasts.join()).toContain('nowhere to push')
+  expect(toasts.join()).toContain('nowhere to publish a release')
 })
 
 test('never releases from a branch', async ($, on) => {
@@ -268,6 +284,7 @@ test('a branch is merged only on the second Enter', async ($, on) => {
   const { did } = repo(on, SIDE)
   const ui = await open($)
   await shows(ui, /try \(2 commits not in main\)/)
+  await shows(ui, /Not pushed: this branch is not on GitHub/)
   await shows(ui, /Next: b to keep/)
   await ui.key({ key: 'b' })
   await ui.key({ key: 'return' })

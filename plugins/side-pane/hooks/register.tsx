@@ -1099,9 +1099,11 @@ const gitBlocks = (): Record<GitAct, string> => {
         : info.ahead === 0 && info.upstream ? 'Nothing to push: all commits are pushed.' : newer),
     release:
       stuck || none || noMain ||
-      (!info.isMain ? `Releases are made only from ${info.mainBranch}, and you are on ${info.branch}. Press b to keep the branch first.`
+      // A release is pushed and published, so without a remote the agent would stop halfway.
+      (!info.hasRemote ? 'This project is not connected to GitHub, so there is nowhere to publish a release. Ask Claude to set that up.'
+        : !info.isMain ? `Releases are made only from ${info.mainBranch}, and you are on ${info.branch}. Press b to keep the branch first.`
         : dirty > 0 ? 'Commit your changes first (c), then release.'
-        : info.hasRemote && gitRemote.failed ? `${Host} could not be reached. Press r to try again before a release.`
+        : gitRemote.failed ? `${Host} could not be reached. Press r to try again before a release.`
         : newer ||
           // The first release is decided outside this pane, so that a key press never
           // releases something that was not meant to have releases.

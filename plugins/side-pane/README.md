@@ -107,7 +107,7 @@ The top of the tab says which **Branch** you are on, what is **Committed**, **Pu
 | `s` check | An agent explains the changes and looks for problems. It changes nothing. | something is not committed |
 | `c` commit | An agent commits the changes. | something is not committed |
 | `p` push | Sends the commits to the remote, never forced. | there is something to push |
-| `z` release | An agent releases a new version, including the push. | on the main branch, everything committed, and new commits since the last release |
+| `z` release | An agent releases a new version, including the push. | connected to GitHub or another remote, on the main branch, everything committed, and new commits since the last release |
 | `u` undo commit | Takes back the last commit. Your files stay as they are. | the last commit is not pushed |
 | `b` branch | Starts a separate branch, or keeps or sets aside the one you are on. | there is at least one commit |
 

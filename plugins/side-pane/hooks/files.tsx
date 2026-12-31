@@ -510,15 +510,16 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     else if (hasCommits) say('✔ Committed: everything', 'green')
     else say('– Committed: nothing yet', LIGHT)
     const newer = `${plural(info.behind, 'newer commit')} on ${info.host}`
-    if (!info.hasRemote) say('– Pushed: not connected to GitHub', LIGHT)
-    else if (!info.upstream) say(`↑ Pushed: this branch is not on ${info.host}`, isSide ? LIGHT : 'yellow')
+    if (!info.hasRemote) say('– Not pushed: not connected to GitHub', LIGHT)
+    else if (!info.upstream) say(`↑ Not pushed: this branch is not on ${info.host}`, isSide ? LIGHT : 'yellow')
     else if (info.ahead > 0) say(`↑ Pushed: ${plural(info.ahead, 'commit')} not yet${info.behind > 0 ? `, and ${newer}` : ''}`, 'yellow')
     else if (info.behind > 0) say(`↓ Pushed: everything, but ${newer}`, 'yellow')
     else if (unsure) say('? Pushed: it was, when last checked', 'yellow')
     else say(`✔ Pushed: everything, to ${info.host}`, 'green')
     if (unsure) say('? Released: unknown', 'yellow')
     else if (!info.tag) say('– Released: no releases here', LIGHT)
-    else if (info.sinceTag > 0) say(`● Released: ${plural(info.sinceTag, 'commit')} since ${info.tag}`, isSide ? LIGHT : 'yellow')
+    // Yellow asks for action. On a side branch, or with nowhere to publish, there is none to take.
+    else if (info.sinceTag > 0) say(`● Released: ${plural(info.sinceTag, 'commit')} since ${info.tag}`, isSide || !info.hasRemote ? LIGHT : 'yellow')
     else say(`✔ Released: ${info.tag}${dirty > 0 ? ' (before these changes)' : ''}`, 'green')
     // The one thing to do next. While something runs, that is to wait for it.
     const next =
