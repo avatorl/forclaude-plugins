@@ -4,7 +4,7 @@
 
 It opens by itself when a session starts (you can [turn that off](#opening-and-closing-it)), and you can open or close it at any time with `/side-pane` or by asking Claude. It also opens when a question from the [guard](../guard-and-audit) was approved automatically because nobody answered. Once open, it updates as Claude works. It has four tabs:
 
-- **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed. Press `@` on a file to put its path into your prompt, and `?` to see all keys.
+- **Files**: two views, switched with buttons at the top. **Explorer** (the default) browses the session's folder and its subfolders; **Changes** lists every file Claude has written or edited, with the lines added and removed. Press `@` on a file to put its path into your prompt, `/` to narrow a long folder by typing, and `f` to find a file anywhere in the project by part of its name.
 - **Git**: made for people who work alone and are new to Git. It says which branch you are on, whether your work is committed (saved as a version on your PC), pushed (copied to GitHub) and released, and which key to press next. An AI agent can check your changes for problems (`s`), commit them (`c`) or make a release (`z`). You can also push (`p`), undo the last commit (`u`) and try an idea on a separate branch (`b`).
 - **Agents**: every subagent Claude launched, whether it's running or finished, and how long it took.
 - **Audit**: the tool calls that failed, were blocked, or made the guard ask you first. This data comes from the [guard-and-audit](../guard-and-audit) plugin: install it too, or this tab stays empty.
@@ -35,7 +35,7 @@ Then restart Claude Code, or run `/reload-plugins`.
 
 Opening a tab asks for focus, and Claude Code refuses that while your prompt holds text. If you ask while typing, the pane opens but another tab may stay in front.
 
-Click anywhere in the pane to give it the keyboard (`Esc` hands it back). Up, down, PageUp, PageDown, Home and End move the selection.
+Click anywhere in the pane to give it the keyboard (`Esc` hands it back). Up, down, PageUp, PageDown, Home and End move the selection. Press `?` in any tab to see the keys that work there.
 
 ---
 
@@ -60,9 +60,11 @@ The tab reads only its own session's log file, `~/.claude/audit/YYYY-MM/<session
 
 The footer's last line suggests `/guard-log-review`, a skill that explains blocked calls. It comes with the [guard-and-audit](../guard-and-audit) plugin.
 
+`?` shows the tab's keys and what each status means, in place of the list; any key or a click goes back.
+
 ### Keyboard
 
-Press `Ctrl+X` then `Tab` to move the keyboard from the prompt to the pane; `Escape` gives it back to the prompt. Switch tabs by clicking them.
+Press `Ctrl+X` then `Tab` to move the keyboard from the prompt to the pane; `Escape` gives it back to the prompt. Switch tabs by clicking them. In every tab, and over a file or report being viewed, `?` lists the keys that work there.
 
 ### Files
 
@@ -74,7 +76,9 @@ The tab has two views, shown as buttons in its top row: `Explorer` (the default)
 - **Junctions and links.** A junction or symbolic link ends in `→`. One that leads to a folder is listed with the folders, and Enter goes into it; what you then see may lie outside the session's folder. One that leads nowhere is grey and ends in `→ ?`. Only the first 50 links of a folder are looked up; any further ones are shown as files.
 - **Hiding clutter.** `h` hides what git ignores (such as `node_modules`) and names that start with a dot (such as `.git`); `h` again shows them, and the footer says how many are hidden. Nothing is hidden when a session starts. While hiding is on, the plugin asks `git check-ignore` about the names in the folder on screen.
 - **Mouse wheel.** In the Files tab the wheel scrolls the list and a file being viewed, at most a page per step, and so do the keys Claude Code uses to scroll a pane. The list's window scrolls and the selection stays inside it.
-- **All keys.** `?` lists the keys of the Files tab; `q` goes back to the list.
+- **Filter.** `/` narrows the folder on screen to the names that contain what you type, letter by letter: every word must be in the name, in any order, upper or lower case. It also finds names beyond the first 500 of a large folder. While you type, letters go into the filter and ↑/↓ still move the selection. Enter keeps the short list, so `v`, `@`, `o` and Enter work on it; `/` then goes on typing, and Backspace shows the whole folder again. Going into a folder clears the filter.
+- **Find.** `f` finds files anywhere in the session folder, by part of the name or of the path. Files whose name matches come first, then those where only a folder's name does; each is shown with its folder in grey, and at most 200 are listed. Enter keeps the list; Enter on a file then shows its folder in the Explorer with that file selected, `v` views it, `@` puts its path into the prompt, `o` shows it in Total Commander, and Backspace closes the search. In a git repository the list of files comes from one `git ls-files` call when you press `f` (and again on `r`): the files git tracks and the new ones it does not ignore, so folders such as `node_modules` are left out. Outside a repository the plugin reads the folders itself, skipping `node_modules` and names that start with a dot, up to 300 folders and 5,000 files; the footer says when not every file could be searched. Nothing is searched until you press `f`.
+- **All keys.** `?` lists the keys of the Files tab; `?` or `q` goes back to the list.
 
 **Viewing files, diffs and paths.** These keys work on a file in the Explorer, and on a row of the Changes view or the Git tab:
 
@@ -82,7 +86,7 @@ The tab has two views, shown as buttons in its top row: `Explorer` (the default)
 - `d` (Changes and Git rows) shows the file's uncommitted changes as a colored diff against the last commit (green added, red removed). A file git does not track yet is shown whole, as added.
 - `@` in the Files tab (Explorer and Changes) types `@path/from/the/session/folder` into the prompt box at the cursor, with a space after it; press Esc to give the keyboard back to the prompt and go on typing. A path with a space is put in quotes. When the prompt box cannot take the text, for example while a dialog is open, the reference is copied to the clipboard instead. In the Git tab, `@` copies the reference to the clipboard, and you paste it into the prompt with Ctrl+V.
 
-In the viewer, ↑/↓ scroll a line, Space a page, Home and End jump; clicking the upper half of the text pages up and the lower half pages down (in the Files tab the mouse wheel scrolls too); `v` (again), `d` (in a diff), `q`, Enter, Backspace or ← go back to the list (Esc is taken by Claude Code, so it does not work).
+In the viewer, ↑/↓ scroll a line, Space a page, Home and End jump; clicking the upper half of the text pages up and the lower half pages down (in the Files tab the mouse wheel scrolls too); `v` (again), `d` (in a diff), `q`, Enter, Backspace or ← go back to the list (Esc is taken by Claude Code, so it does not work). `?` shows the keys, and going back from them returns to the file at the same line.
 
 **Changes.** Each file takes two lines: its folder in dark grey, then the name. A file is marked `+` (new, green) or `~` (edited, yellow), followed by the lines added (`+N`, green) and removed (`-N`, red) this session. Markdown files are light blue. Long paths and names are trimmed to fit. Only files changed with Claude's Write, Edit and NotebookEdit tools are listed (not files changed from the shell); the tab's footer says so. The newest change is on top, and the list keeps the last 200 files.
 
@@ -103,7 +107,7 @@ The top of the tab says which **Branch** you are on, what is **Committed**, **Pu
 | `u` undo commit | Takes back the last commit. Your files stay as they are. | the last commit is not pushed |
 | `b` branch | Starts a separate branch, or keeps or sets aside the one you are on. | there is at least one commit |
 
-The bottom of the tab lists only the keys that work now. Pressing another one tells you why it does not. `p`, `z`, `u` and a merge say exactly what will happen and need a second press within 15 seconds. If the facts change in between, such as a new commit, you are asked again.
+The bottom of the tab lists only the keys that work now. Pressing another one tells you why it does not. `?` lists all keys of the tab with a short explanation of each, also from the choices of `b`; `?` or `q` goes back. `p`, `z`, `u` and a merge say exactly what will happen and need a second press within 15 seconds. If the facts change in between, such as a new commit, you are asked again.
 
 - To get these right, the tab runs `git fetch --tags` when it first opens and on `r`, never on a timer. It opens no sign-in window, runs no hooks, and skips a repository whose own settings name a program to run. If the remote cannot be reached, it says "unknown" instead of guessing.
 - `s` runs the plugin's `reviewer` agent. The result, "OK to commit" or "look at this first", shows on the tab, and `s` opens the full report (`r` in the report checks again). It is only advice: `c` works while a check runs and whatever it says. Files whose names look like secrets are left out. A very long diff is cut, and the agent then reads the files themselves.
@@ -129,7 +133,7 @@ To tell `releaser` that a project has no releases, say so in that project's `CLA
 
 ### Agents
 
-Each subagent launched through the Agent tool is listed with its type, description, model and run time: `● running`, `✔ done`, `✘ failed` or `✘ denied`. While an agent is running, a `◀ main conversation` row at the top (key `m`) takes the main view back from an agent. Running agents come next, and each opens in the main view when you click it, press its digit key (1-9) or focus it (Tab) and press Enter. The list keeps the last 50. While an agent is running and the tab is showing, it redraws every 5 seconds, and stops once none is running. A finished agent shows its run time only when the end is known: a foreground agent always, a background agent when the tab was showing as it stopped (accurate to about 5 seconds).
+Each subagent launched through the Agent tool is listed with its type, description, model and run time: `● running`, `✔ done`, `✘ failed` or `✘ denied`. While an agent is running, a `◀ main conversation` row at the top (key `m`) takes the main view back from an agent. Running agents come next, and each opens in the main view when you click it, press its digit key (1-9) or focus it (Tab) and press Enter. The list keeps the last 50. While an agent is running and the tab is showing, it redraws every 5 seconds, and stops once none is running. A finished agent shows its run time only when the end is known: a foreground agent always, a background agent when the tab was showing as it stopped (accurate to about 5 seconds). `?` (or a click on `? keys` under the list) shows the tab's keys in place of the list, and `?` again goes back.
 
 ### How it is built
 
@@ -137,8 +141,8 @@ Each subagent launched through the Agent tool is listed with its type, descripti
 |---|---|
 | `agents/reviewer.md`, `agents/committer.md`, `agents/releaser.md` | The agents that `s`, `c` and `z` run. |
 | `hooks/register.tsx` | The hooks module: tab lifecycle, `/side-pane`, the skill call, the timer, and the data behind each tab |
-| `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse) |
-| `hooks/files.tsx` | The Explorer, Changes and Git lists, and the file and diff viewer (a client module) |
+| `hooks/audit.tsx` | The Audit list (a client module: filters, scrolling, mouse, the list of keys) |
+| `hooks/files.tsx` | The Explorer, Changes and Git lists, the filter and search of the Explorer, the file and diff viewer, and the lists of keys (a client module) |
 | `skills/side-pane/SKILL.md` | Lets Claude open or close the pane when you ask |
 | `types/index.d.ts` | Types for the saved Changes and Agents lists |
 

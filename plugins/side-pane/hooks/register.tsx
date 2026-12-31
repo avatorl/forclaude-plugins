@@ -95,6 +95,27 @@ const openFolder = async ($: any, path: string, isFile = false): Promise<void> =
 // cleared by the timer once none is running. Only then does the timer redraw
 // the Agents tab.
 let watching = false
+// True while the Agents tab shows its list of keys (`?`) in place of the agents.
+let agentsHelp = false
+// That list: each key and what it does.
+const AGENT_KEYS: [string, string][] = [
+  ['m', 'go back to the main conversation (offered while an agent is running)'],
+  ['1 to 9', 'show that running agent in the main view'],
+  ['click', 'on a running agent does the same; so do Tab and then Enter'],
+  ['?', 'this list, and back to the agents'],
+  ['Esc', 'gives the keyboard back to the prompt'],
+]
+
+// Breaks a text into lines of at most `w` columns, between words.
+const wrapWords = (s: string, w: number): string[] => {
+  const out: string[] = []
+  for (const word of s.split(' ').filter(Boolean)) {
+    const last = out.length - 1
+    if (last >= 0 && out[last]!.length + 1 + word.length <= w) out[last] += ` ${word}`
+    else out.push(word)
+  }
+  return out
+}
 // Runs the timer has seen running in the engine's agent list, so it can tell a
 // background agent that has stopped from one that was never running.
 const bgSeen = new Set<string>()
@@ -192,16 +213,19 @@ const ignoredNames = async ($: any, dir: string, items: readonly { raw: string; 
 }
 
 // One row of the Explorer: a file or folder. isLink marks a junction or symbolic
-// link (isBroken: it leads nowhere).
-type ExplorerRow = { name: string; isDir: boolean; isLink?: true; isBroken?: true }
+// link (isBroken: it leads nowhere). `path` is set for a file that a search found:
+// its path from the session's folder, with / separators.
+type ExplorerRow = { name: string; isDir: boolean; isLink?: true; isBroken?: true; path?: string }
 
-// Reads the folder the Explorer shows: folders first, then files, A to Z, at most
-// MAX_ENTRIES of them. `total` counts all items that are not hidden, `hidden` those
-// left out by `h`, and `seen` is the text the timer compares (GONE when the folder
-// could not be listed).
-const readExplorer = async ($: any, dir: string): Promise<{ rows: ExplorerRow[]; total: number; hidden: number; seen: string }> => {
+// A folder as it was read for the Explorer: every item that is not hidden (folders
+// first, then files, A to Z), how many `h` left out, and `seen`, the text the timer
+// compares (GONE when the folder could not be listed).
+type Folder = { dir: string; isHiding: boolean; rows: ExplorerRow[]; hidden: number; seen: string }
+
+// Reads the folder the Explorer shows.
+const readFolder = async ($: any, dir: string): Promise<Folder> => {
   const listed: Listed[] | undefined = dir ? await $.fs.list(dir).catch(() => undefined) : undefined
-  if (!listed) return { rows: [], total: 0, hidden: 0, seen: GONE }
+  if (!listed) return { dir, isHiding: explorerHide, rows: [], hidden: 0, seen: GONE }
   // What each link leads to; only the first MAX_LINKS are looked up.
   let links = 0
   const items: { raw: string; isDir: boolean; isLink: boolean; isBroken: boolean }[] = []
@@ -222,13 +246,100 @@ const readExplorer = async ($: any, dir: string): Promise<{ rows: ExplorerRow[];
   const rows = kept
     .map((it): ExplorerRow => ({ name: clean(it.raw), isDir: it.isDir, ...(it.isLink ? { isLink: true as const } : {}), ...(it.isBroken ? { isBroken: true as const } : {}) }))
     .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-  return { rows: rows.slice(0, MAX_ENTRIES), total: rows.length, hidden: items.length - kept.length, seen: namesOf(listed) }
+  return { dir, isHiding: explorerHide, rows, hidden: items.length - kept.length, seen: namesOf(listed) }
 }
 
-// The Explorer's folder as it was last read for a drawing, and whether the drawing now
-// asked for is only a scroll (see the `ui.scroll` hook).
-let folderDrawn: { dir: string; isHiding: boolean; folder: Awaited<ReturnType<typeof readExplorer>> } | null = null
-let isWheelDraw = false
+// The Explorer's folder as it was last read for a drawing. A drawing that only
+// scrolls or narrows the list (the mouse wheel, a letter typed into the filter or
+// the search) uses it again, so that such a step does not read the disk.
+let folderDrawn: Folder | null = null
+let isCachedDraw = false
+
+// The words of a filter or search text, in lower case. A name matches when it
+// contains every word, in any order and whatever the case.
+const wordsOf = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean)
+const hasAll = (low: string, words: readonly string[]) => words.every(w => low.includes(w))
+
+// The text the Explorer's list is narrowed by (`/`); empty for none.
+let explorerFilter = ''
+// Most characters of a filter or search text.
+const MAX_QUERY = 60
+// Most files of a search that the list shows; the footer says how many matched.
+const MAX_FOUND = 200
+// Where git cannot list the files, a search reads the folders itself: at most this
+// many folders, and at most this many files.
+const WALK_DIRS = 300
+const WALK_FILES = 5000
+
+// The search over the whole session folder (`f`), or null while it is not showing:
+// the text typed, the files it looks through (paths from the session's folder with /
+// separators, and the same in lower case), whether that list is still being read or
+// is incomplete, and the result last worked out (kept until the text changes).
+type Search = { text: string; files: string[]; lows: string[]; isLoading: boolean; isPartial: boolean; shown?: { text: string; rows: ExplorerRow[]; total: number } }
+let explorerFind: Search | null = null
+
+// The files a search looks through. In a git repository git lists them: every file
+// it tracks and every new file it does not ignore, so folders such as node_modules
+// are left out. Elsewhere the folders are read one by one, without those whose name
+// starts with a dot and without node_modules, up to WALK_DIRS folders and WALK_FILES files.
+// WARNING: this starts git in the session's folder. `ls-files` only reads the list
+// of files: GIT_READ switches off the repository's file-watching program, and the
+// command runs no other program and changes nothing.
+const searchFiles = async ($: any, root: string): Promise<{ files: string[]; isPartial: boolean }> => {
+  if (!root) return { files: [], isPartial: false }
+  const ran = await $.process.run([...GIT_READ, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root }).catch(() => undefined)
+  if (ran?.exitCode === 0) {
+    const listed = String(ran.stdout).split('\u0000')
+    // A very long list is cut off by the engine: its last path may then be cut in two, so it is dropped.
+    const isPartial = ran.isStdoutTruncated === true
+    if (isPartial) listed.pop()
+    return { files: [...new Set(listed.filter(Boolean))], isPartial }
+  }
+  const files: string[] = []
+  const queue: string[] = ['']
+  let read = 0
+  while (queue.length > 0 && read < WALK_DIRS && files.length < WALK_FILES) {
+    const rel = queue.shift() ?? ''
+    read++
+    const listed: Listed[] = await $.fs.list(rel ? rel.split('/').reduce(joinDir, root) : root).catch(() => [])
+    for (const en of listed) {
+      if (en.name.startsWith('.') || en.name === 'node_modules') continue
+      const path = rel ? `${rel}/${en.name}` : en.name
+      // A link is neither followed nor listed, so a link back to a parent folder cannot loop.
+      if (en.kind === 'dir') queue.push(path)
+      else if (en.kind === 'file' && files.length < WALK_FILES) files.push(path)
+    }
+  }
+  return { files, isPartial: queue.length > 0 || files.length >= WALK_FILES }
+}
+
+// The files a search found, at most MAX_FOUND: first those whose name contains every
+// word, then those where only the path does. Each group keeps the list's own order.
+const foundRows = (find: Search): { rows: ExplorerRow[]; total: number } => {
+  if (find.shown?.text === find.text) return find.shown
+  const words = wordsOf(find.text)
+  const inName: string[] = []
+  const inPath: string[] = []
+  if (words.length > 0) {
+    for (let i = 0; i < find.files.length; i++) {
+      const low = find.lows[i] ?? ''
+      if (!hasAll(low, words)) continue
+      ;(hasAll(low.slice(low.lastIndexOf('/') + 1), words) ? inName : inPath).push(find.files[i] ?? '')
+    }
+  }
+  const all = [...inName, ...inPath]
+  const rows = all.slice(0, MAX_FOUND).map((p): ExplorerRow => ({ name: clean(p.slice(p.lastIndexOf('/') + 1)), isDir: false, path: clean(p) }))
+  find.shown = { text: find.text, rows, total: all.length }
+  return find.shown
+}
+
+// The file of the search's list that a message names, as the list holds it, or ''.
+// Only such a file is ever opened, viewed or referred to from the search.
+const foundFile = (wanted: unknown): string =>
+  typeof wanted === 'string' && explorerFind ? (explorerFind.files.find(f => f === wanted || clean(f) === wanted) ?? '') : ''
+
+// A path from the session's folder (with / separators) as a full path.
+const underRoot = (root: string, rel: string) => rel.split('/').reduce(joinDir, root)
 
 // Types a file reference into the prompt box at the cursor, with a space after it
 // (and before it, when the draft does not end in one), so the person can go on
@@ -540,6 +651,8 @@ const followFolder = async ($: any): Promise<boolean> => {
   checkRunning = false
   viewDoc = null
   explorerPath = ''
+  explorerFilter = ''
+  explorerFind = null
   return true
 }
 
@@ -1432,6 +1545,33 @@ export const register: Register = on => {
       const shown = await $.ui.view(agentId ? { agentId } : {})
       if (shown.deny) $.ui.toast(shown.deny)
     }
+    // `?` shows the list of keys in place of the agents, and `?` again brings them back.
+    // It is a Button with a hotkey, like the tab's other keys.
+    const toggleKeys = async () => {
+      agentsHelp = !agentsHelp
+      $.ui.invalidate('ui.render')
+    }
+    if (agentsHelp) {
+      const KEY_COLS = 9
+      return (
+        <Box flexDirection="column">
+          <Text bold>{clipEnd('Keys of the Agents tab', width)}</Text>
+          <Text> </Text>
+          {AGENT_KEYS.map(([key, text]) =>
+            wrapWords(text, Math.max(8, width - KEY_COLS)).map((line, j) => (
+              <Box key={`${key}-${j}`} flexDirection="row">
+                <Text bold>{(j === 0 ? key : '').padEnd(KEY_COLS)}</Text>
+                <Text color="#8a8a8a">{line}</Text>
+              </Box>
+            )),
+          )}
+          <Text> </Text>
+          <Button key="keys" plain hotkey="?" onPress={toggleKeys}>
+            <Text color="#b1b9f9">{'◀ back to the agents  (?)'}</Text>
+          </Button>
+        </Box>
+      )
+    }
     let hot = 0
     return (
       <Box flexDirection="column">
@@ -1485,6 +1625,9 @@ export const register: Register = on => {
         <Text color="#5c5c5c">
           {sorted.length === 0 ? '' : `${sorted.length} ${sorted.length === 1 ? 'agent' : 'agents'} · ${running} running · click, Tab+Enter or digit to open`}
         </Text>
+        <Button key="keys" plain hotkey="?" onPress={toggleKeys}>
+          <Text color="#5c5c5c">{'? keys'}</Text>
+        </Button>
       </Box>
     )
   })
@@ -1536,7 +1679,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // The Files and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; refresh?: unknown; hide?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
+    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; refresh?: unknown; hide?: unknown; filter?: unknown; find?: unknown; findClose?: unknown; jump?: unknown; viewFound?: unknown; refFound?: unknown; focusFound?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
     // The Git tab's action keys (c, p, z, s, u, b) and the choices of its `b` list.
     const act = (['commit', 'push', 'release', 'check', 'undo', 'branch'] as const).find(a => a === data?.act)
     if (fromList && act) {
@@ -1580,6 +1723,11 @@ export const register: Register = on => {
     // asked for again too, in case a .gitignore changed.
     if (e.element === 'files' && data?.refresh === true) {
       ignoredSeen = null
+      // While a search is showing, its list of files is read again too.
+      if (explorerFind && !explorerFind.isLoading) {
+        const again = await searchFiles($, await $.session.cwd().catch(() => ''))
+        if (explorerFind) explorerFind = { ...explorerFind, ...again, lows: again.files.map(f => f.toLowerCase()), shown: undefined }
+      }
       $.ui.invalidate('ui.render')
       return {}
     }
@@ -1587,6 +1735,62 @@ export const register: Register = on => {
     if (e.element === 'files' && data?.hide === true) {
       explorerHide = !explorerHide
       $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `/` in the Explorer: narrow the folder's list to the names that contain the text
+    // typed so far (every word of it, in any order). An empty text shows everything again.
+    if (e.element === 'files' && typeof data?.filter === 'string') {
+      explorerFilter = clean(data.filter).slice(0, MAX_QUERY)
+      isCachedDraw = true
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `f` in the Explorer: search the whole session folder for files whose name or
+    // path contains the text typed so far. The first message starts the search and
+    // reads the list of files once; the later ones only change the text.
+    if (e.element === 'files' && typeof data?.find === 'string') {
+      const text = clean(data.find).slice(0, MAX_QUERY)
+      if (explorerFind) {
+        explorerFind.text = text
+      } else {
+        explorerFilter = ''
+        explorerFind = { text, files: [], lows: [], isLoading: true, isPartial: false }
+        $.ui.invalidate('ui.render')
+        const got = await searchFiles($, await $.session.cwd().catch(() => ''))
+        // Meanwhile more letters may have been typed (kept), or the search closed (then nothing is set).
+        const now = explorerFind as Search | null
+        if (now?.isLoading) explorerFind = { ...now, ...got, lows: got.files.map(f => f.toLowerCase()), isLoading: false, shown: undefined }
+      }
+      isCachedDraw = true
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // The search was closed: show the folder again.
+    if (e.element === 'files' && data?.findClose === true) {
+      explorerFind = null
+      isCachedDraw = true
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // Enter on a file the search found: show its folder in the Explorer (files.tsx
+    // then selects the file). Only a file of the search's own list is acted on.
+    if (e.element === 'files' && typeof data?.jump === 'string') {
+      const hit = foundFile(data.jump)
+      const root = await $.session.cwd().catch(() => '')
+      if (hit && root) {
+        const cut = hit.lastIndexOf('/')
+        explorerPath = cut < 0 ? root : underRoot(root, hit.slice(0, cut))
+        explorerFind = null
+        explorerFilter = ''
+      }
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `o` on a file the search found: show it in Total Commander.
+    if (e.element === 'files' && typeof data?.focusFound === 'string') {
+      const hit = foundFile(data.focusFound)
+      const root = await $.session.cwd().catch(() => '')
+      if (hit && root) await openFolder($, underRoot(root, hit), true)
       return {}
     }
     // Enter on a Changes or Git row: open the file.
@@ -1607,10 +1811,18 @@ export const register: Register = on => {
     // being shown (matched against a fresh listing); from Changes or Git it is a path
     // in the list. Markdown is formatted; any other text file is shown with line
     // numbers; a file with binary content is refused.
-    if (fromList && (typeof data?.view === 'string' || typeof data?.viewPath === 'string')) {
+    if (fromList && (typeof data?.view === 'string' || typeof data?.viewPath === 'string' || typeof data?.viewFound === 'string')) {
       let path = ''
       let name = ''
-      if (typeof data.view === 'string') {
+      if (typeof data.viewFound === 'string') {
+        // A file the search found: only one of the search's own list is read.
+        const hit = foundFile(data.viewFound)
+        const root = await $.session.cwd().catch(() => '')
+        if (hit && root) {
+          path = underRoot(root, hit)
+          name = clean(split(path).name)
+        }
+      } else if (typeof data.view === 'string') {
         const wanted = data.view
         const root = await $.session.cwd().catch(() => '')
         const here = explorerPath || root
@@ -1666,10 +1878,14 @@ export const register: Register = on => {
     // separators). In the Files tab it is typed into the prompt box at the cursor; when
     // the box does not take it (a dialog is open, for example), and always in the Git
     // tab, it goes to the clipboard, ready to paste into the prompt.
-    if (fromList && (typeof data?.refEntry === 'string' || typeof data?.refPath === 'string')) {
+    if (fromList && (typeof data?.refEntry === 'string' || typeof data?.refPath === 'string' || typeof data?.refFound === 'string')) {
       const root = await $.session.cwd().catch(() => '')
       let path = ''
-      if (typeof data.refEntry === 'string') {
+      if (typeof data.refFound === 'string') {
+        // A file the search found: only one of the search's own list is referred to.
+        const hit = foundFile(data.refFound)
+        if (hit && root) path = underRoot(root, hit)
+      } else if (typeof data.refEntry === 'string') {
         const here = explorerPath || root
         const found: Listed | undefined = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === data.refEntry) : undefined
         if (found) path = joinDir(here, found.name) + ((await leadsToDir($, here, found)) ? '/' : '')
@@ -1697,6 +1913,8 @@ export const register: Register = on => {
     if (fromList && (typeof data?.cd === 'string' || data?.cdUp === true)) {
       const root = await $.session.cwd().catch(() => '')
       const here = explorerPath || root
+      // The filter belonged to the folder that is left behind.
+      explorerFilter = ''
       if (root) {
         if (data.cdUp === true) {
           // Back at the top, use the session folder as given: "D:" alone, without its
@@ -1773,7 +1991,7 @@ export const register: Register = on => {
   on('ui.scroll', { component: 'Pane', requestId: FILES }, async ($, e, next) => {
     if (e.origin.kind !== 'person') return next(e)
     filesWheel += e.by
-    isWheelDraw = true
+    isCachedDraw = true
     $.ui.invalidate('ui.render')
     return {}
   })
@@ -1792,26 +2010,57 @@ export const register: Register = on => {
     const root = await $.session.cwd().catch(() => '')
     // A folder outside the session's folder (it changed with /cd) is dropped.
     if (!explorerPath || !root || !insideDir(explorerPath, root)) explorerPath = root
-    // A redraw that only scrolls (the mouse wheel) uses the folder as it was last read,
-    // so that turning the wheel does not read the disk for every step.
-    const isScroll = isWheelDraw && folderDrawn?.dir === explorerPath && folderDrawn.isHiding === explorerHide
-    isWheelDraw = false
-    let folder = isScroll && folderDrawn ? folderDrawn.folder : await readExplorer($, explorerPath)
+    // A redraw that only scrolls or narrows the list uses the folder as it was last
+    // read, so that the mouse wheel and typing do not read the disk for every step.
+    const isCached = isCachedDraw && folderDrawn?.dir === explorerPath && folderDrawn.isHiding === explorerHide
+    isCachedDraw = false
+    let folder = isCached && folderDrawn ? folderDrawn : await readFolder($, explorerPath)
     // The folder being shown is gone (deleted or renamed): show the session's folder.
     if (folder.seen === GONE && root && !sameDir(explorerPath, root)) {
       explorerPath = root
-      folder = await readExplorer($, explorerPath)
+      folder = await readFolder($, explorerPath)
     }
-    folderDrawn = { dir: explorerPath, isHiding: explorerHide, folder }
+    folderDrawn = folder
     explorerSeen = folder.seen
-    const explorer: (ExplorerRow & { special?: 'tc' })[] = [...folder.rows]
     const canGoUp = !!root && !sameDir(explorerPath, root)
-    if (canGoUp) explorer.unshift({ name: '..', isDir: true })
-    // The first row opens the session's folder in Total Commander.
-    explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' })
+    // What the list shows: the files a search found, or the folder's items, narrowed by
+    // the filter and cut to MAX_ENTRIES. `total` is how many there are, `all` how many
+    // there were to choose from, and `note` says why the list is empty.
+    let explorer: (ExplorerRow & { special?: 'tc' })[]
+    let total = 0
+    let all = 0
+    let note = ''
+    if (explorerFind) {
+      const found = foundRows(explorerFind)
+      explorer = [...found.rows]
+      total = found.total
+      all = explorerFind.files.length
+      note = explorerFind.isLoading ? 'Reading the list of files…' : explorerFind.text === '' ? 'Type part of a file name or of its path.' : total === 0 ? `No file matches "${explorerFind.text}".` : ''
+    } else {
+      const words = wordsOf(explorerFilter)
+      const matching = words.length > 0 ? folder.rows.filter(r => hasAll(r.name.toLowerCase(), words)) : folder.rows
+      explorer = matching.slice(0, MAX_ENTRIES)
+      total = matching.length
+      all = folder.rows.length
+      if (words.length > 0) {
+        note = total === 0 ? `No name in this folder contains "${explorerFilter}".` : ''
+      } else {
+        // A ".." row goes up when the person is inside a subfolder, and the first row
+        // opens the session's folder in Total Commander. Neither is shown in a narrowed list.
+        if (canGoUp) explorer.unshift({ name: '..', isDir: true })
+        explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' })
+      }
+    }
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerPath), explorerUp: canGoUp, explorerTotal: folder.total, explorerHidden: folder.hidden, explorerHide, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client
+          key="files"
+          module="./files.tsx"
+          props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerPath), explorerUp: canGoUp, explorerTotal: total, explorerAll: all, explorerHidden: folder.hidden, explorerHide, explorerFilter, explorerFind: explorerFind ? explorerFind.text : null, explorerPartial: explorerFind?.isPartial === true, explorerNote: note, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }}
+          width="100%"
+          height={bodyRows(e)}
+          autoFocus
+        />
       </Box>
     )
   })

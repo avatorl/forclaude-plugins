@@ -7,7 +7,9 @@ type Row = { time: string; status: Status; tool: string; what: string; why: stri
 // autoOnly: start with only the AUTO entries shown.
 type Props = { rows: Row[]; cols?: number; autoOnly?: boolean }
 type On = Record<Status, boolean>
-type State = { sel: number; top?: number; on?: On }
+// What the list remembers: the selected entry, the first visible one, which statuses
+// are listed, and whether the list of keys (`?`) is showing in its place.
+type State = { sel: number; top?: number; on?: On; help?: boolean }
 
 // Layout, top to bottom: the top marker row, the entries, the bottom marker row,
 // then the footer. Each entry is a blank row, a header row, up to MAX_WRAP reason
@@ -49,6 +51,34 @@ const COLOR: Record<Status, string> = { DENY: RED, FAIL: ORANGE, ASK: BLUE, AUTO
 const DEFAULT_ON: On = { DENY: true, FAIL: true, ASK: true, AUTO: true }
 const AUTO_ON: On = { DENY: false, FAIL: false, ASK: false, AUTO: true }
 
+// The list of keys that `?` shows: each key and what it does, then what each status means.
+const KEYS: [string, string][] = [
+  ['↑ ↓', 'select an entry (PgUp, PgDn, Home and End too)'],
+  ['d f a u', 'show or hide the DENY, FAIL, ASK and AUTO entries'],
+  ['click', 'on a box in the bottom row does the same; on an entry selects it'],
+  ['?', 'this list'],
+  ['Esc', 'gives the keyboard back to the prompt'],
+]
+const MEANING: Record<Status, string> = {
+  DENY: 'your guard blocked the call',
+  FAIL: 'the tool reported an error',
+  ASK: 'your guard asked you before allowing it',
+  AUTO: 'nobody answered in time, so the call was approved automatically',
+}
+// Columns the key takes in front of its explanation.
+const KEY_COLS = 9
+
+// Breaks a text into lines of at most `w` columns, between words.
+const wrapWords = (s: string, w: number): string[] => {
+  const out: string[] = []
+  for (const word of s.split(' ').filter(Boolean)) {
+    const last = out.length - 1
+    if (last >= 0 && out[last]!.length + 1 + word.length <= w) out[last] += ` ${word}`
+    else out.push(word)
+  }
+  return out
+}
+
 // Surface module: draws this session's blocked, asked and failed tool calls,
 // newest first. Up/Down move the selection, which scrolls the list. The chips in
 // the footer (click, or d / f / a / u) choose which statuses are listed.
@@ -69,7 +99,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   const lines = rows.map(r => wrapRows(r.what, cmdW))
   const whys = rows.map(r => wrapRows(r.why, cmdW))
   const heightOf = (i: number) => 2 + (whys[i]?.length ?? 0) + Math.max(1, lines[i]?.length ?? 0)
-  const footerRows = all.length === 0 ? 1 : FOOTER_ROWS
+  const footerRows = all.length === 0 ? 2 : FOOTER_ROWS
   const avail = surface.rows > 0 ? Math.max(1, surface.rows - footerRows - TOP_ROWS - MARKER_ROWS) : Infinity
 
   // Rows from index `top` through `sel` must fit; scroll `top` down until they do.
@@ -114,8 +144,13 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
     })
   }
 
+  // `?` shows the list of keys in place of the entries; any key or click closes it.
+  const help = surface.state?.help === true
+
   // Keys: d / f / a / u toggle a filter; arrows, page keys, Home and End move.
   surface.onKey(k => {
+    if (help) return surface.setState({ sel, top, on })
+    if (k.key === '?') return surface.setState({ sel, top, on, help: true })
     const st = KEY_OF[k.key]
     if (st) return toggle(st)
     if (rows.length === 0) return
@@ -130,6 +165,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   // Mouse: a click on a chip toggles it; a click on an entry selects it.
   surface.onPointer(p => {
     if (p.type !== 'down' || p.y < 0) return
+    if (help) return surface.setState({ sel, top, on })
     if (all.length > 0 && surface.rows > 0 && p.y === surface.rows - CHIPS_FROM_BOTTOM) {
       const hit = spans.find(s => p.x >= s.from && p.x < s.to)
       if (hit) toggle(hit.st)
@@ -151,7 +187,10 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   // Footer: a blank row, the chips, then two hint rows.
   const footer =
     all.length === 0 ? (
-      <Text color={DARK}>{clipEnd('Nothing blocked, asked or failed this session.', width)}</Text>
+      <Box flexDirection="column">
+        <Text color={DARK}>{clipEnd('Nothing blocked, asked or failed this session.', width)}</Text>
+        <Text color={DARK}>{clipEnd('? keys', width)}</Text>
+      </Box>
     ) : (
       <Box flexDirection="column">
         <Text> </Text>
@@ -162,10 +201,37 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
             </Text>
           ))}
         </Box>
-        <Text color={DARK}>{clipEnd('↑/↓ scroll · d/f/a/u toggle', width)}</Text>
+        <Text color={DARK}>{clipEnd('↑/↓ scroll · d/f/a/u toggle · ? keys', width)}</Text>
         <Text color={DARK}>{clipEnd('Review with /guard-log-review', width)}</Text>
       </Box>
     )
+
+  // The list of keys: one row per key, its explanation wrapped beside it, then what
+  // each status means, in the status's own color.
+  if (help) {
+    const textW = Math.max(8, width - KEY_COLS)
+    const explain = (key: string, text: string, color?: string) =>
+      wrapWords(text, textW).map((line, j) => (
+        <Box key={`${key}-${j}`} flexDirection="row">
+          <Text bold color={color}>{(j === 0 ? key : '').padEnd(KEY_COLS)}</Text>
+          <Text color={LIGHT}>{line}</Text>
+        </Box>
+      ))
+    return (
+      <Box flexDirection="column" height="100%">
+        <Box flexDirection="column" flexGrow={1}>
+          <Text bold>{clipEnd('Keys of the Audit tab', width)}</Text>
+          <Text> </Text>
+          {KEYS.map(([key, text]) => explain(key, text))}
+          <Text> </Text>
+          <Text bold>{clipEnd('What the entries mean', width)}</Text>
+          <Text> </Text>
+          {ORDER.map(st => explain(st, MEANING[st], COLOR[st]))}
+        </Box>
+        <Text color={DARK}>{clipEnd('Any key goes back to the list', width)}</Text>
+      </Box>
+    )
+  }
 
   return (
     <Box flexDirection="column" height="100%">

@@ -1,5 +1,6 @@
 // Tests for the Explorer view of the Files tab: what it lists, where `@` puts a path,
-// how it stays current, and what the mouse wheel, `h` and `?` do.
+// how it stays current, what the mouse wheel, `h` and `?` do, and how the filter
+// (`/`) and the search (`f`) narrow the list.
 // Run with: claude plugin test plugins/side-pane
 import { expect, mock, test } from 'claude-code/testing'
 
@@ -12,11 +13,13 @@ const dir = (name: string) => ({ name, kind: 'dir', size: 0, mtimeMs: 0, isLink:
 const link = (name: string) => ({ name, kind: 'other', size: 0, mtimeMs: 0, isLink: true })
 
 // A made-up disk and prompt box. `tree` maps a folder's path to its items; `leads` says
-// what each link leads to; `ignored` holds the names git ignores. Tests change them as
-// they go, and read back what was typed into the prompt, copied, shown or run.
+// what each link leads to; `ignored` holds the names git ignores; `git.files` is what
+// git lists as the project's files (null: the folder is not in a repository). Tests
+// change them as they go, and read back what was typed into the prompt, copied, shown or run.
 const world = (on: any, tree: Record<string, any[]>, leads: Record<string, 'dir' | 'file'> = {}) => {
   const box = { text: '', cursor: 0, isOpen: true }
   const ignored: string[] = []
+  const git: { files: string[] | null } = { files: null }
   const filled: any[] = []
   const copied: string[] = []
   const toasts: string[] = []
@@ -50,15 +53,17 @@ const world = (on: any, tree: Record<string, any[]>, leads: Record<string, 'dir'
     return { value: { kind: item.kind, size: 5000, mtimeMs: 1, isLink: false, version: 1 } }
   })
   on('fs.exists', () => ({ value: false }))
-  // git check-ignore answers with the ignored names among those it was given.
+  // git ls-files answers with the project's files, and git check-ignore with the
+  // ignored names among those it was given.
   on('process.run', (_: any, e: any) => {
     ran.push(e.argv.join(' '))
+    if (e.argv.includes('ls-files') && git.files) return { value: { exitCode: 0, stdout: git.files.join('\u0000') + '\u0000', stderr: '', isStdoutTruncated: false } }
     if (!e.argv.includes('check-ignore')) return { value: { exitCode: 1, stdout: '', stderr: '' } }
     const asked = String(e.init?.stdin ?? '').split('\u0000').filter(Boolean)
     const hits = asked.filter(p => ignored.includes(p.replace(/\/$/, '')))
     return { value: { exitCode: hits.length > 0 ? 0 : 1, stdout: hits.join('\u0000'), stderr: '' } }
   })
-  return { box, ignored, filled, copied, toasts, ran, lists, clock, tree }
+  return { box, ignored, git, filled, copied, toasts, ran, lists, clock, tree }
 }
 
 // The Files tab as the terminal draws it, in a pane of this size.
@@ -76,13 +81,21 @@ const selected = async (ui: any) => {
   const rows: any[] = await ui.findAll({ type: 'Box', text: /^> /, in: 'files' })
   return String(rows.at(-1)?.text ?? '').replace(/^> /, '')
 }
-// The names of the rows drawn, top to bottom (folders end in "/").
+// The names of the rows drawn, top to bottom (folders end in "/"). Only a row has a
+// key: the box around the whole list, which shows the same text, has none.
 const drawn = async (ui: any) =>
-  (await ui.findAll({ type: 'Box', text: /^(> | {2})\S/, in: 'files' })).map((r: any) => String(r.text).slice(2)).filter((t: string) => !t.startsWith('▶') && t !== '../')
+  (await ui.findAll({ type: 'Box', text: /^(> | {2})\S/, in: 'files' }))
+    .filter((r: any) => r.key !== undefined)
+    .map((r: any) => String(r.text).slice(2))
+    .filter((t: string) => !t.startsWith('▶') && t !== '../')
 // Presses the down key until the named row is selected.
 const select = async (ui: any, name: string) => {
   for (let i = 0; i < 50 && (await selected(ui)) !== name; i++) await ui.key({ key: 'down' })
   expect(await selected(ui)).toBe(name)
+}
+// Types a text into the pane, one key at a time.
+const type = async (ui: any, text: string) => {
+  for (const ch of text) await ui.key({ key: ch })
 }
 // One turn of the mouse wheel over the Files tab, as the engine reports it.
 const wheel = ($: any, by: number) =>
@@ -271,4 +284,232 @@ test('@ in the Changes view types the path into the prompt too', async ($, on) =
   await ui.key({ key: '@' })
   expect(filled).toEqual([{ text: '@src/new.ts ', mode: 'insert' }])
   expect(copied).toEqual([])
+})
+
+test('? over a file being viewed lists the keys, and going back returns to the same line', async ($, on) => {
+  world(on, { [ROOT]: [file('long.txt')] })
+  on('fs.read', () => ({ value: Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join('\n') }))
+  const ui = await open($, 60, 12)
+  await select(ui, 'long.txt')
+  await ui.key({ key: 'v' })
+  await ui.key({ key: 'down' })
+  await ui.key({ key: 'down' })
+  await shows(ui, /line 3$/)
+  await hides(ui, /line 2$/)
+  await ui.key({ key: '?' })
+  await shows(ui, /Keys of the Files tab/)
+  await ui.key({ key: 'q' })
+  await shows(ui, /line 3$/)
+  await hides(ui, /line 2$/)
+  await hides(ui, /Keys of the Files tab/)
+})
+
+test('/ narrows the folder as you type, without reading the disk, and the letters run no key', async ($, on) => {
+  const { lists, ran, filled } = world(on, TREE())
+  const ui = await open($)
+  const before = lists.length
+  await ui.key({ key: '/' })
+  await type(ui, 'rh@v')
+  // "h", "r", "@" and "v" went into the text: nothing was hidden, viewed or typed into the prompt.
+  await shows(ui, /Filter: rh@v▌ · 0 of 5 items/)
+  await shows(ui, /No name in this folder contains "rh@v"/)
+  expect(filled).toEqual([])
+  expect(ran.filter(r => r.includes('check-ignore'))).toEqual([])
+  for (let i = 0; i < 3; i++) await ui.key({ key: 'backspace' })
+  await type(ui, 'e')
+  expect(await drawn(ui)).toEqual(['README.md'])
+  await shows(ui, /Filter: re▌ · 1 of 5 items/)
+  expect(lists.length).toBe(before)
+})
+
+test('a filter matches every word in any order and whatever the case', async ($, on) => {
+  world(on, TREE())
+  const ui = await open($)
+  await ui.key({ key: '/' })
+  await type(ui, 'MD notes')
+  expect(await drawn(ui)).toEqual(['My Notes.md'])
+})
+
+test('Enter keeps the filtered list for the usual keys, and Backspace shows everything again', async ($, on) => {
+  const { filled } = world(on, TREE())
+  const ui = await open($)
+  await ui.key({ key: '/' })
+  await type(ui, 'md')
+  await ui.key({ key: 'return' })
+  await shows(ui, /Filter: md · 2 of 5 items/)
+  expect(await drawn(ui)).toEqual(['My Notes.md', 'README.md'])
+  await select(ui, 'README.md')
+  await ui.key({ key: '@' })
+  expect(filled).toEqual([{ text: '@README.md ', mode: 'insert' }])
+  await ui.key({ key: 'backspace' })
+  expect(await drawn(ui)).toEqual(['docs/', 'src/', 'My Notes.md', 'README.md', 'zeta.txt'])
+  await hides(ui, /Filter:/)
+})
+
+test('Backspace on an empty filter leaves it, and going into a folder clears it', async ($, on) => {
+  world(on, TREE())
+  const ui = await open($)
+  await ui.key({ key: '/' })
+  await shows(ui, /Filter: ▌/)
+  await ui.key({ key: 'backspace' })
+  await hides(ui, /Filter:/)
+  await ui.key({ key: '/' })
+  await type(ui, 'sr')
+  await ui.key({ key: 'return' })
+  await select(ui, 'src/')
+  await ui.key({ key: 'return' })
+  expect(await drawn(ui)).toEqual(['app.ts'])
+  await hides(ui, /Filter:/)
+})
+
+test('a filter finds a name beyond the first 500 of a large folder', async ($, on) => {
+  world(on, { [ROOT]: [...Array.from({ length: 600 }, (_, i) => file(`f${String(i).padStart(4, '0')}.txt`)), file('zz-last.md')] })
+  const ui = await open($)
+  await shows(ui, /500 of 601 items/)
+  await ui.key({ key: '/' })
+  await type(ui, 'zz')
+  expect(await drawn(ui)).toEqual(['zz-last.md'])
+  await shows(ui, /Filter: zz▌ · 1 of 601 items/)
+})
+
+test('f finds a file anywhere in the project from the list git gives, names first', async ($, on) => {
+  const { git, ran } = world(on, TREE())
+  git.files = ['README.md', 'src/app.ts', 'src/deep/app-helper.ts', 'app/readme.txt', 'docs/guide.md']
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await shows(ui, /Type part of a file name or of its path/)
+  await type(ui, 'app')
+  // The two files named app… come before the one that only lies in a folder named app.
+  expect(await drawn(ui)).toEqual(['src/app.ts', 'src/deep/app-helper.ts', 'app/readme.txt'])
+  await shows(ui, /Find: app▌ · 3 matches/)
+  // The list of files was asked for once, not once per letter.
+  expect(ran.filter(r => r.includes('ls-files')).length).toBe(1)
+  expect(ran.find(r => r.includes('ls-files'))).toContain('--exclude-standard')
+})
+
+test('Enter on a found file shows its folder with the file selected, and closes the search', async ($, on) => {
+  const { git } = world(on, { ...TREE(), [`${ROOT}\\src`]: [file('aaa.ts'), file('app.ts')] })
+  git.files = ['README.md', 'src/aaa.ts', 'src/app.ts']
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'app')
+  await ui.key({ key: 'return' })
+  await shows(ui, /Find: app · 1 match$/)
+  await ui.key({ key: 'return' })
+  await hides(ui, /Find:/)
+  await shows(ui, /2 items · D:\\proj\\src/)
+  expect(await selected(ui)).toBe('app.ts')
+})
+
+test('@ and v work on a found file with its path from the session folder', async ($, on) => {
+  const { git, filled } = world(on, TREE())
+  git.files = ['README.md', 'src/app.ts']
+  on('fs.read', () => ({ value: 'export const app = 1' }))
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'app')
+  await ui.key({ key: 'return' })
+  await ui.key({ key: '@' })
+  expect(filled).toEqual([{ text: '@src/app.ts ', mode: 'insert' }])
+  await ui.key({ key: 'v' })
+  await shows(ui, /export const app = 1/)
+  await ui.key({ key: 'q' })
+  // The search is still there when the viewer closes.
+  await shows(ui, /Find: app · 1 match$/)
+})
+
+test('Backspace closes a search and shows the folder again', async ($, on) => {
+  const { git } = world(on, TREE())
+  git.files = ['README.md', 'src/app.ts']
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'zzz')
+  await shows(ui, /No file matches "zzz"/)
+  await ui.key({ key: 'return' })
+  await ui.key({ key: 'backspace' })
+  await hides(ui, /Find:/)
+  expect(await drawn(ui)).toEqual(['docs/', 'src/', 'My Notes.md', 'README.md', 'zeta.txt'])
+})
+
+test('outside a git repository f reads the folders itself, skipping dot folders and node_modules', async ($, on) => {
+  world(on, {
+    [ROOT]: [dir('src'), dir('.git'), dir('node_modules'), file('README.md')],
+    [`${ROOT}\\src`]: [file('app.ts')],
+    [`${ROOT}\\.git`]: [file('app-config')],
+    [`${ROOT}\\node_modules`]: [file('app.js')],
+  })
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'app')
+  expect(await drawn(ui)).toEqual(['src/app.ts'])
+})
+
+test('a message naming a file the search did not list is not acted on', async ($, on) => {
+  const { git, filled, copied } = world(on, TREE())
+  git.files = ['README.md']
+  const reads: string[] = []
+  on('fs.read', (_: any, e: any) => (reads.push(e.path), { value: 'secret' }))
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'read')
+  await ui.post({ refFound: '../secret.txt' })
+  await ui.post({ viewFound: 'C:/Windows/win.ini' })
+  await ui.post({ jump: '../../elsewhere/x.txt' })
+  await ui.post({ focusFound: '../secret.txt' })
+  expect(filled).toEqual([])
+  expect(copied).toEqual([])
+  expect(reads).toEqual([])
+  await hides(ui, /secret/)
+  // The search is still showing the session's own file.
+  expect(await drawn(ui)).toEqual(['README.md'])
+})
+
+test('a double click into a folder while a filter is being typed ends the filter', async ($, on) => {
+  world(on, TREE())
+  const ui = await open($, 60, 14)
+  await ui.key({ key: '/' })
+  await type(ui, 'sr')
+  expect(await drawn(ui)).toEqual(['src/'])
+  // The first row of the list is under the header row.
+  await ui.pointer({ type: 'down', x: 3, y: 1, button: 'left' })
+  await ui.pointer({ type: 'down', x: 3, y: 1, button: 'left' })
+  expect(await drawn(ui)).toEqual(['app.ts'])
+  await hides(ui, /Filter:/)
+})
+
+test('r while a search is showing reads the list of files again', async ($, on) => {
+  const { git, ran } = world(on, TREE())
+  git.files = ['README.md']
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'new')
+  await ui.key({ key: 'return' })
+  await shows(ui, /No file matches "new"/)
+  git.files = ['README.md', 'src/new-file.ts']
+  await ui.key({ key: 'r' })
+  expect(await drawn(ui)).toEqual(['src/new-file.ts'])
+  expect(ran.filter(r => r.includes('ls-files')).length).toBe(2)
+})
+
+test('a filter stays applied when the folder changes on disk, and the timer shows the new match', async ($, on) => {
+  const { tree, clock } = world(on, TREE())
+  const ui = await open($)
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
+  await ui.key({ key: '/' })
+  await type(ui, 'md')
+  await ui.key({ key: 'return' })
+  expect(await drawn(ui)).toEqual(['My Notes.md', 'README.md'])
+  tree[ROOT]!.push(file('added.md'), file('other.txt'))
+  await clock.advance(5000)
+  expect(await drawn(ui)).toEqual(['added.md', 'My Notes.md', 'README.md'])
+  await shows(ui, /Filter: md · 3 of 7 items/)
+})
+
+test('in a narrow pane the Explorer shows every key hint on more lines instead of cutting them', async ($, on) => {
+  world(on, TREE())
+  const ui = await open($, 34, 20)
+  await shows(ui, /\? keys/)
+  await shows(ui, /f find/)
+  await shows(ui, /\/ filter/)
+  await shows(ui, /Backspace up/)
 })
