@@ -82,8 +82,8 @@ The tab has two views, shown as buttons in its top row: `Explorer` (the default)
 
 **Viewing files, diffs and paths.** These keys work on a file in the Explorer, and on a row of the Git tab:
 
-- `v` shows the file's content in place of the list. Markdown is formatted (headings, lists, quotes, code, tables, bold, italic, links); any other text file is shown with line numbers and light color (comments, strings, numbers, keywords). A file with binary content is refused, and files over 200,000 bytes are cut.
-- `d` (Git rows) shows the file's uncommitted changes as a colored diff against the last commit (green added, red removed). A file git does not track yet is shown whole, as added.
+- `v` shows the file's content in place of the list. Markdown is formatted (headings, lists, quotes, code, tables, bold, italic, links); any other text file is shown with line numbers and light color (comments, strings, numbers, keywords). A file with binary content is refused, and a very long file is cut after about 80,000 characters.
+- `d` (Git rows) shows the file's uncommitted changes as a colored diff against the last commit (green added, red removed). A file git does not track yet is shown whole, as added. A very long diff is cut in the same way as a file.
 - `@` in the Files tab types `@path/from/the/session/folder` into the prompt box at the cursor, with a space after it; press Esc to give the keyboard back to the prompt and go on typing. A path with a space is put in quotes. When the prompt box cannot take the text, for example while a dialog is open, the reference is copied to the clipboard instead. In the Git tab, `@` copies the reference to the clipboard, and you paste it into the prompt with Ctrl+V.
 
 In the viewer, ↑/↓ scroll a line, Space a page, Home and End jump; clicking the upper half of the text pages up and the lower half pages down (in the Files tab the mouse wheel scrolls too); `v` (again), `d` (in a diff), `q`, Enter, Backspace or ← go back to the list (Esc is taken by Claude Code, so it does not work). `?` shows the keys, and going back from them returns to the file at the same line.
@@ -100,7 +100,7 @@ In the Explorer and the Git tab, `o` on a file opens its folder in Total Command
 
 ### Git
 
-The top of the tab says which **Branch** you are on, what is **Committed**, **Pushed** and **Released** (the newest tag counts as the last release), and what to do **Next**. Below that are the changed files, or the newest commits when nothing is left to commit.
+The top of the tab says which **Branch** you are on, what is **Committed**, **Pushed** and **Released** (the newest tag counts as the last release), and what to do **Next**. Below that are the changed files, or the newest commits when nothing is left to commit. With hundreds of changed files, such as in a new repository, only the first ones are listed ("first 210 of 3400 changed"); the counts and the keys still cover all of them.
 
 | Key | What it does | When it is offered |
 |---|---|---|

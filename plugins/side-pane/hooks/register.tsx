@@ -68,8 +68,14 @@ let filesWheel = 0
 // The file or diff shown in place of a tab's list (set by `v` and `d`), or null.
 // isCheck marks the reviewer's report, which `s` opens.
 let viewDoc: { tab: 'files' | 'git'; name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string; isCheck?: boolean } | null = null
-// Most of a file (in bytes) or a diff (in characters) that the viewer shows; the rest is cut.
+// Most bytes of a file that are read for the viewer. What it shows is limited by DOC_MAX.
 const VIEW_MAX = 200_000
+// Claude Code hands at most 100,000 characters (written as JSON) to a list module, and with
+// one more it refuses the whole tab, which is then blank. PROPS_MAX stays a little below
+// that. DOC_MAX is the part a viewed document may take; the rest is for what goes with it.
+const PROPS_MAX = 95_000
+const DOC_MAX = 85_000
+const sizeOf = (value: unknown): number => JSON.stringify(value)?.length ?? 0
 // True when two paths name the same folder, whatever the case, the kind of slashes and a slash at the end.
 const sameDir = (a: string, b: string) => {
   const plain = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -151,6 +157,38 @@ const clean = (s: unknown): string =>
 
 // The same for a whole document (a viewed file, a diff, a report): line breaks and tabs stay.
 const cleanDoc = (s: string): string => s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ' ')
+
+// A document made safe to draw and short enough for the viewer. `note` is added when
+// something is missing: `isCut` says that it was already cut when it was read.
+const fitDoc = (text: string, note: string, isCut = false): string => {
+  const whole = cleanDoc(text)
+  let kept = whole
+  // Line breaks, quotes and backslashes count double, so the length alone does not tell
+  // the size: the text is shortened in proportion until it fits.
+  for (let size = sizeOf(kept); size > DOC_MAX; size = sizeOf(kept)) kept = kept.slice(0, Math.floor((kept.length * DOC_MAX * 0.99) / size))
+  return kept + (isCut || kept.length < whole.length ? `\n\n…(${note})` : '')
+}
+
+// As many rows from the start of a list as fit in `room` characters.
+const fitRows = <T,>(rows: readonly T[], room: number): T[] => {
+  const out: T[] = []
+  let used = 0
+  for (const row of rows) {
+    used += sizeOf(row) + 1
+    if (used > room) break
+    out.push(row)
+  }
+  return out
+}
+
+// What files.tsx gets, with its long list (named by `key`) shortened to what still fits.
+// While a document is shown the list is not drawn, so its room goes to the document.
+const fitProps = <P extends { view: unknown }>(props: P, key: keyof P): P => {
+  const rows = props[key]
+  if (!Array.isArray(rows)) return props
+  const bare = { ...props, [key]: [] }
+  return props.view ? bare : { ...props, [key]: fitRows(rows, PROPS_MAX - sizeOf(bare)) }
+}
 
 // Fit a string to `max` columns, ending with an ellipsis when it is cut.
 const clipEnd = (s: string, max: number) =>
@@ -724,7 +762,7 @@ const showCheck = () => {
     tab: 'git', name: 'Check of your changes', kind: 'md', ext: 'md', isCheck: true,
     text: checkRunning
       ? 'The reviewer agent is reading your changes. It changes nothing.\n\nThis can take a few minutes. Press q to go back and keep working: the result will show on the Git tab.'
-      : checkText,
+      : fitDoc(checkText, 'report cut here'),
   }
 }
 
@@ -844,7 +882,7 @@ const loadGitInfo = async ($: any): Promise<GitInfo> => {
     .filter(Boolean)
     .map(line => {
       const [hash = '', when = '', ...subject] = line.split('\t')
-      return { hash, when, subject: clean(subject.join(' ')), unpushed: unpushed.has(hash) }
+      return { hash, when, subject: clipEnd(clean(subject.join(' ')), 300), unpushed: unpushed.has(hash) }
     })
   const host = /github\.com/i.test(url) ? 'GitHub' : 'the remote'
   const ownCommits = Number(own)
@@ -1683,7 +1721,18 @@ export const register: Register = on => {
     const { Box, Text } = els
     if (!('Client' in els)) return <Text dimColor>The audit list needs the terminal or desktop app.</Text>
     const { Client } = els
-    const rows = await readAuditEvents($)
+    const events = await readAuditEvents($)
+    // Only the start of a long command or reason is drawn (5 lines, see MAX_WRAP in
+    // audit.tsx), so no more is passed on. When the list is still too long, the texts are
+    // shortened further, so that every entry stays listed and counted.
+    const line = (text: string, max: number) => clipEnd(text.replace(/\s+/g, ' '), max)
+    let max = (bodyCols(e) ?? 200) * 5 + 1
+    let rows = events
+    do {
+      rows = events.map(r => ({ ...r, what: line(r.what, max), why: line(r.why, max) }))
+      max = Math.floor(max * 0.7)
+    } while (max > 20 && sizeOf(rows) > DOC_MAX)
+    rows = fitRows(rows, PROPS_MAX - 100)
     return (
       <Box flexDirection="column">
         <Client key={`audit-${auditView}`} module="./audit.tsx" props={{ rows, cols: bodyCols(e), autoOnly: auditAutoOnly }} width="100%" height={bodyRows(e)} autoFocus />
@@ -1863,7 +1912,7 @@ export const register: Register = on => {
         else if (isBinary(doc.text)) $.ui.toast(`${name} looks like a binary file, so it cannot be shown here.`)
         else {
           const ext = extOf(name)
-          viewDoc = { tab, name, ext, kind: ext === 'md' || ext === 'markdown' ? 'md' : 'text', text: cleanDoc(doc.text) + (doc.isCut ? '\n\n…(file cut here)' : '') }
+          viewDoc = { tab, name, ext, kind: ext === 'md' || ext === 'markdown' ? 'md' : 'text', text: fitDoc(doc.text, 'file cut here', doc.isCut) }
         }
       }
       $.ui.invalidate('ui.render')
@@ -1890,7 +1939,7 @@ export const register: Register = on => {
               text = `New file (not tracked by git yet): ${name}\n` + whole.text.split('\n').map(l => `+${l}`).join('\n') + (whole.isCut ? '\n…(file cut here)' : '')
             else text = 'No differences from the last commit.'
           }
-          viewDoc = { tab, name: `${name} (diff)`, ext: 'diff', kind: 'diff', text: cleanDoc(text.slice(0, VIEW_MAX)) + (text.length > VIEW_MAX ? '\n…(diff cut here)' : '') }
+          viewDoc = { tab, name: `${name} (diff)`, ext: 'diff', kind: 'diff', text: fitDoc(text, 'diff cut here') }
         }
       }
       $.ui.invalidate('ui.render')
@@ -2118,7 +2167,7 @@ export const register: Register = on => {
         <Client
           key="files"
           module="./files.tsx"
-          props={{ mode: 'session', explorer, places, explorerDir, explorerUp: canGoUp, explorerTotal: total, explorerAll: all, explorerHidden: folder.hidden, explorerHide, explorerFilter, explorerFind: explorerFind ? explorerFind.text : null, explorerPartial: explorerFind?.isPartial === true, explorerNote: note, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }}
+          props={fitProps({ mode: 'session', explorer, places, explorerDir, explorerUp: canGoUp, explorerTotal: total, explorerAll: all, explorerHidden: folder.hidden, explorerHide, explorerFilter, explorerFind: explorerFind ? explorerFind.text : null, explorerPartial: explorerFind?.isPartial === true, explorerNote: note, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }, 'explorer')}
           width="100%"
           height={bodyRows(e)}
           autoFocus
@@ -2154,7 +2203,7 @@ export const register: Register = on => {
         <Client
           key="git"
           module="./files.tsx"
-          props={{ mode: 'git', git, gitNote, gitNotRepo, gitInfo, gitMessage, gitRemote, gitBlocks: gitBlocks(), gitConfirm: gitArmed?.text ?? '', gitDoing, gitMenu: gitMenu && { title: gitMenu.title, items: gitMenu.items }, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }}
+          props={fitProps({ mode: 'git', git, gitTotal: git?.length ?? 0, gitNote, gitNotRepo, gitInfo, gitMessage, gitRemote, gitBlocks: gitBlocks(), gitConfirm: gitArmed?.text ?? '', gitDoing, gitMenu: gitMenu && { title: gitMenu.title, items: gitMenu.items }, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }, 'git')}
           width="100%"
           height={bodyRows(e)}
           autoFocus

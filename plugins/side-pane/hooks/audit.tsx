@@ -19,6 +19,9 @@ const FOOTER_ROWS = 4 // blank row, chips, key hints, guard-log-review hint
 const CHIPS_FROM_BOTTOM = 3 // the chips row, counted from the pane's bottom
 const TOP_ROWS = 1 // top right: the record count, or '↑ n more' when scrolled
 const MARKER_ROWS = 1 // under the last visible entry: '↓ n more'
+// Most rows drawn while the pane has not said how tall it is: a drawing that is too large
+// is refused as a whole, and the tab is then blank.
+const UNSIZED_ROWS = 200
 
 // Fit a string to `max` columns, ending with an ellipsis when it is cut.
 const clipEnd = (s: string, max: number) =>
@@ -100,7 +103,7 @@ const Audit: ClientModule<Props, State> = (props, surface) => {
   const whys = rows.map(r => wrapRows(r.why, cmdW))
   const heightOf = (i: number) => 2 + (whys[i]?.length ?? 0) + Math.max(1, lines[i]?.length ?? 0)
   const footerRows = all.length === 0 ? 2 : FOOTER_ROWS
-  const avail = surface.rows > 0 ? Math.max(1, surface.rows - footerRows - TOP_ROWS - MARKER_ROWS) : Infinity
+  const avail = surface.rows > 0 ? Math.max(1, surface.rows - footerRows - TOP_ROWS - MARKER_ROWS) : UNSIZED_ROWS
 
   // Rows from index `top` through `sel` must fit; scroll `top` down until they do.
   const fitTop = (sel: number, top: number) => {

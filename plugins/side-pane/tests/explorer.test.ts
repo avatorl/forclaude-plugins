@@ -227,6 +227,21 @@ test('a folder with more than 500 items says how many there are', async ($, on) 
   await shows(ui, /500 of 600 items/)
 })
 
+test('a large file can be viewed from a folder with many long names, and q goes back to the same file', async ($, on) => {
+  world(on, { [ROOT]: Array.from({ length: 500 }, (_, i) => file(`${String(i).padStart(3, '0')}-${'long-name-'.repeat(20)}.txt`)) })
+  on('fs.read', () => ({ value: 'a "quoted" line\n'.repeat(10_000) }))
+  const ui = await open($, 60, 20)
+  await shows(ui, /\d+ of 500 items/)
+  for (let i = 0; i < 40; i++) await ui.key({ key: 'down' })
+  const before = await selected(ui)
+  await ui.key({ key: 'v' })
+  await shows(ui, /line 1-/)
+  await ui.key({ key: 'end' })
+  await shows(ui, /file cut here/)
+  await ui.key({ key: 'q' })
+  expect(await selected(ui)).toBe(before)
+})
+
 test('a long file name keeps its extension', async ($, on) => {
   world(on, { [ROOT]: [file('a-very-long-file-name-for-a-narrow-pane.component.tsx')] })
   const ui = await open($, 30)

@@ -347,3 +347,35 @@ test('? also opens over the choices of b, and going back shows them again', asyn
   expect(did('git switch')).toEqual([])
   expect(did('git checkout')).toEqual([])
 })
+
+// Claude Code refuses a list that is too long as a whole, and the tab is then blank.
+// A new repository can have thousands of files that were never committed.
+test('thousands of uncommitted files show as a shortened list with the real count', async ($, on) => {
+  const status = Array.from({ length: 3400 }, (_, i) => `?? _BACKUP/a-folder-with-a-long-name/another-folder/definition/pages/page-${String(i).padStart(4, '0')}.json\0`).join('')
+  repo(on, { status })
+  const { types } = agents(on)
+  const ui = await open($)
+  await shows(ui, /Committed: 3400 files not yet/)
+  await shows(ui, /page-0000\.json/)
+  await shows(ui, /^first \d+ of 3400 changed/)
+  await ui.key({ key: 'c' })
+  expect(types()).toEqual(['side-pane:committer'])
+})
+
+test('a very large file is cut to what can be shown, and q goes back to the same place in the list', async ($, on) => {
+  repo(on, { status: Array.from({ length: 900 }, (_, i) => ` M f${String(i).padStart(3, '0')}.txt\0`).join('') })
+  // Quotes and line breaks take two characters each on their way to the tab.
+  const text = '"a" "b" "c"\n'.repeat(30_000)
+  on('fs.stat', () => ({ value: { kind: 'file', size: text.length, mtimeMs: 1, isLink: false } }))
+  on('fs.read', (_: any, e: any) => ({ value: text.slice(0, e.length ?? text.length) }))
+  const ui = await open($)
+  for (let i = 0; i < 30; i++) await ui.key({ key: 'down' })
+  await shows(ui, /^f030\.txt/)
+  await ui.key({ key: 'v' })
+  await shows(ui, /f030\.txt · line 1-/)
+  await ui.key({ key: 'end' })
+  await shows(ui, /file cut here/)
+  await ui.key({ key: 'q' })
+  await shows(ui, /^f030\.txt/)
+  await shows(ui, /Committed: 900 files not yet/)
+})

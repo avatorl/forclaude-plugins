@@ -38,7 +38,7 @@ type Props = {
   explorer?: Entry[]
   explorerDir?: string
   explorerUp?: boolean
-  // How many items the folder has (the list shows at most 500 of them), how many `h`
+  // How many items the folder has (the list shows at most the first 500), how many `h`
   // left out, and whether `h` is on.
   explorerTotal?: number
   explorerHidden?: number
@@ -59,6 +59,9 @@ type Props = {
   wheel?: number
   view?: Doc | null
   git?: Row[] | null
+  // How many files git reports: with very many, `git` holds only the first ones. While a
+  // document is shown (`view`), `git` and `explorer` are empty, to leave room for it.
+  gitTotal?: number
   gitNote?: string
   gitNotRepo?: boolean
   // Where the repository stands; why each action key cannot be used now ('' when it can);
@@ -109,7 +112,8 @@ const ACTIONS: { key: string; act: GitAct; label: string }[] = [
 ]
 // Two clicks on the same row this close together (in ms) count as a double click.
 const DOUBLE_CLICK_MS = 500
-// Most rows drawn while the pane has not said how tall it is.
+// Most screen rows drawn while the pane has not said how tall it is: a drawing that is too
+// large is refused as a whole, and the tab is then blank.
 const UNSIZED_ROWS = 200
 
 // File name colors: markdown is light blue, bright blue when selected; any
@@ -483,7 +487,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // been read. Every line has a symbol and words, so nothing depends on color alone.
   const info = mode === 'git' && !props.gitNotRepo && !props.gitNote && props.git != null ? (props.gitInfo ?? null) : null
   const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
-  const dirty = rows.length
+  // Every changed file counts, also those a very long list leaves out.
+  const dirty = Math.max(rows.length, props.gitTotal ?? 0)
   const hasCommits = !!info && info.commits.length > 0
   const unsure = !!info && info.hasRemote && !!props.gitRemote?.failed
   // A key can be used when the hooks module gives no reason against it.
@@ -598,7 +603,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const hintLines = hints.flatMap(h => wrapWords(h, width, ' · '))
   const FOOT = 2 + hintLines.length
   const vlines = doc ? docLines(doc, width) : []
-  const vrows = surface.rows > 0 ? Math.max(1, surface.rows - FOOT - HEADER) : Math.max(1, vlines.length)
+  const vrows = surface.rows > 0 ? Math.max(1, surface.rows - FOOT - HEADER) : Math.max(1, Math.min(vlines.length, UNSIZED_ROWS))
   const vmax = Math.max(0, vlines.length - vrows)
   const vtop = Math.min(surface.state?.vtop ?? 0, vmax)
   // Changes one part of the state and keeps the list's own place (selection, top), so
@@ -614,7 +619,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // How many rows are drawn: those that fit. While the pane's height is not known yet,
   // at most UNSIZED_ROWS, because a drawing that is too large is refused as a whole;
   // the rest is reached by moving the selection.
-  let visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - FOOT - HEADER) / per)) : Math.min(n, UNSIZED_ROWS)
+  let visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - FOOT - HEADER) / per)) : Math.min(n, Math.floor(UNSIZED_ROWS / per))
   let maxTop = Math.max(0, n - visible)
   // The Session view's rows: a blank line, the whole path on as many lines as it needs,
   // and what the folder or file is. Their heights differ, so how many fit is counted
@@ -635,12 +640,15 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     maxTop = 0
     while (maxTop + fitFrom(maxTop) < n) maxTop++
   }
-  let top = Math.min(surface.state?.top ?? 0, maxTop)
-  if (sel < top) top = sel
-  if (inSession) {
-    while (top + fitFrom(top) <= sel) top++
-    visible = fitFrom(top)
-  } else if (sel >= top + visible) top = sel - visible + 1
+  // While a document is shown the list is not there, so its place is only kept.
+  let top = surface.state?.top ?? 0
+  if (!viewing) {
+    top = Math.min(top, maxTop, sel)
+    if (inSession) {
+      while (top + fitFrom(top) <= sel) top++
+      visible = fitFrom(top)
+    } else if (sel >= top + visible) top = sel - visible + 1
+  }
   // The name the Explorer remembers for a row, so the selection can follow the file.
   const nameAt = (i: number) => (explorer ? (entries[i]?.path ?? entries[i]?.name) : undefined)
   const move = (target: number) => {
@@ -858,6 +866,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     }
   })
 
+  // The Git tab's count: how many files changed, and how many of them a long list shows.
+  const changed = dirty > rows.length ? `first ${rows.length} of ${dirty} ` : `${rows.length} `
+
   // The row of the list at this many lines below the header, or -1 when there is none.
   const rowAt = (y: number): number => {
     if (y < 0) return -1
@@ -929,8 +940,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
         <Text color={DARK}>{clipEnd([plural(places.filter(p => !p.isFile).length, 'folder'), ...(places.some(p => p.isFile) ? [plural(places.filter(p => p.isFile).length, 'file')] : [])].join(' · '), width)}</Text>
       ) : rows.length > 0 ? (
         <Text>
-          <Text color={LIGHT}>{`${rows.length} `}</Text>
-          <Text color={DARK}>{clipEnd('changed (git status)', Math.max(0, width - `${rows.length} `.length))}</Text>
+          <Text color={LIGHT}>{clipEnd(changed, width)}</Text>
+          <Text color={DARK}>{clipEnd('changed (git status)', Math.max(0, width - changed.length))}</Text>
         </Text>
       ) : (
         <Text color={DARK}>{clipEnd(info ? 'Newest commits: ↑ not pushed, ✔ pushed' : empty, width)}</Text>
