@@ -1,6 +1,7 @@
 // Tests for the Explorer view of the Files tab: what it lists, where `@` puts a path,
 // how it stays current, what the mouse wheel, `h` and `?` do, and how the filter
-// (`/`) and the search (`f`) narrow the list.
+// (`/`) and the search (`f`) narrow the list. The tests of the Session view, which lists
+// the folders Claude works in, are at the end.
 // Run with: claude plugin test plugins/side-pane
 import { expect, mock, test } from 'claude-code/testing'
 
@@ -16,19 +17,24 @@ const link = (name: string) => ({ name, kind: 'other', size: 0, mtimeMs: 0, isLi
 // what each link leads to; `ignored` holds the names git ignores; `git.files` is what
 // git lists as the project's files (null: the folder is not in a repository). Tests
 // change them as they go, and read back what was typed into the prompt, copied, shown or run.
-const world = (on: any, tree: Record<string, any[]>, leads: Record<string, 'dir' | 'file'> = {}) => {
+// `session.folders` is the engine's own list of added folders (undefined: it gives none).
+const world = (on: any, tree: Record<string, any[]>, leads: Record<string, 'dir' | 'file'> = {}, env: Record<string, string> = {}) => {
   const box = { text: '', cursor: 0, isOpen: true }
   const ignored: string[] = []
   const git: { files: string[] | null } = { files: null }
+  const session: { cwd: string; root: string; scratchpad?: string; transcript: string; folders: { path: string; source: string }[] | undefined } = { cwd: ROOT, root: ROOT, transcript: '', folders: [] }
   const filled: any[] = []
   const copied: string[] = []
   const toasts: string[] = []
   const ran: string[] = []
   const lists: string[] = []
   const clock = mock.clock(on)
-  mock.env(on, {})
+  mock.env(on, env)
   mock.store(on, { autoOpen: false })
-  on('session.cwd', () => ({ value: ROOT }))
+  on('session.cwd', () => ({ value: session.cwd }))
+  on('session.info', () => ({ value: { transcriptPath: session.transcript, scratchpadDir: session.scratchpad } }))
+  on('session.root', () => ({ value: session.root }))
+  on('state.get', { plugin: 'engine', key: 'rules' }, () => ({ value: { value: session.folders && { rules: [], directories: session.folders }, version: 1 } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [{ id: 'files', title: 'Files', isShown: true, isFocused: true, isPlaced: true }] }))
@@ -52,7 +58,8 @@ const world = (on: any, tree: Record<string, any[]>, leads: Record<string, 'dir'
     if (!item || item.isLink) throw new Error('fs.stat failed: ENOENT')
     return { value: { kind: item.kind, size: 5000, mtimeMs: 1, isLink: false, version: 1 } }
   })
-  on('fs.exists', () => ({ value: false }))
+  // Only what the tests name exists: a folder of the tree, or a path in `leads`.
+  on('fs.exists', (_: any, e: any) => ({ value: !!tree[e.path] || !!leads[e.path] }))
   // git ls-files answers with the project's files, and git check-ignore with the
   // ignored names among those it was given.
   on('process.run', (_: any, e: any) => {
@@ -63,7 +70,7 @@ const world = (on: any, tree: Record<string, any[]>, leads: Record<string, 'dir'
     const hits = asked.filter(p => ignored.includes(p.replace(/\/$/, '')))
     return { value: { exitCode: hits.length > 0 ? 0 : 1, stdout: hits.join('\u0000'), stderr: '' } }
   })
-  return { box, ignored, git, filled, copied, toasts, ran, lists, clock, tree }
+  return { box, ignored, git, session, filled, copied, toasts, ran, lists, clock, tree }
 }
 
 // The Files tab as the terminal draws it, in a pane of this size.
@@ -111,7 +118,8 @@ test('lists folders first, then files, A to Z, with the count', async ($, on) =>
   world(on, TREE())
   const ui = await open($)
   expect(await drawn(ui)).toEqual(['docs/', 'src/', 'My Notes.md', 'README.md', 'zeta.txt'])
-  await shows(ui, /5 items · D:\\proj/)
+  await shows(ui, /^5 items$/)
+  await shows(ui, /^D:\\proj$/)
 })
 
 test('@ types the path into the prompt box at the cursor, not the clipboard', async ($, on) => {
@@ -186,18 +194,21 @@ test('the timer lists the folder once per turn and leaves an unchanged folder al
   expect(lists.length - before).toBe(2)
 })
 
-test('h hides what git ignores and names that start with a dot, and h again shows them', async ($, on) => {
-  const { ignored, ran } = world(on, { [ROOT]: [dir('.git'), dir('node_modules'), dir('src'), file('.env'), file('debug.log'), file('app.ts')] })
+test('what git ignores and names that start with a dot are hidden at the start, and h shows and hides them', async ($, on) => {
+  const { ignored, ran } = world(on, { [ROOT]: [dir('.git'), dir('node_modules'), dir('src'), file('.editorconfig'), file('debug.log'), file('app.ts')] })
   ignored.push('node_modules', 'debug.log')
   const ui = await open($)
-  await shows(ui, /6 items/)
-  expect(ran.filter(l => l.includes('check-ignore'))).toEqual([])
-  await ui.key({ key: 'h' })
   expect(await drawn(ui)).toEqual(['src/', 'app.ts'])
   await shows(ui, /2 items · 4 hidden \(h shows them\)/)
   await ui.key({ key: 'h' })
-  await shows(ui, /6 items/)
+  await shows(ui, /^6 items$/)
   await shows(ui, /node_modules\//)
+  // While everything is shown, git is not asked what it ignores.
+  const asked = ran.filter(l => l.includes('check-ignore')).length
+  await ui.key({ key: 'r' })
+  expect(ran.filter(l => l.includes('check-ignore')).length).toBe(asked)
+  await ui.key({ key: 'h' })
+  expect(await drawn(ui)).toEqual(['src/', 'app.ts'])
 })
 
 test('a junction is marked with an arrow, and Enter goes into it', async ($, on) => {
@@ -254,7 +265,7 @@ test('the mouse wheel scrolls the list, and the selection stays in view', async 
   const before = lists.length
   await wheel($, 5)
   await hides(ui, /f00\.txt/)
-  await shows(ui, /f10\.txt/)
+  await shows(ui, /f09\.txt/)
   expect(await selected(ui)).toBe('f04.txt')
   // Scrolling reads nothing from the disk.
   expect(lists.length).toBe(before)
@@ -272,18 +283,6 @@ test('the mouse wheel scrolls a file being viewed', async ($, on) => {
   await wheel($, 3)
   await hides(ui, /line 1$/)
   await shows(ui, /line 4$/)
-})
-
-test('@ in the Changes view types the path into the prompt too', async ($, on) => {
-  const { filled, copied } = world(on, TREE())
-  on('tool.call', { tool: 'Write' }, () => ({ result: { type: 'create' } }))
-  await $.tool.call({ tool: 'Write', file_path: `${ROOT}\\src\\new.ts`, content: 'a\nb' })
-  const ui = await open($)
-  await ui.key({ key: 'right' })
-  await shows(ui, /new\.ts/)
-  await ui.key({ key: '@' })
-  expect(filled).toEqual([{ text: '@src/new.ts ', mode: 'insert' }])
-  expect(copied).toEqual([])
 })
 
 test('? over a file being viewed lists the keys, and going back returns to the same line', async ($, on) => {
@@ -308,13 +307,14 @@ test('/ narrows the folder as you type, without reading the disk, and the letter
   const { lists, ran, filled } = world(on, TREE())
   const ui = await open($)
   const before = lists.length
+  const asked = ran.length
   await ui.key({ key: '/' })
   await type(ui, 'rh@v')
   // "h", "r", "@" and "v" went into the text: nothing was hidden, viewed or typed into the prompt.
   await shows(ui, /Filter: rh@v▌ · 0 of 5 items/)
   await shows(ui, /No name in this folder contains "rh@v"/)
   expect(filled).toEqual([])
-  expect(ran.filter(r => r.includes('check-ignore'))).toEqual([])
+  expect(ran.length).toBe(asked)
   for (let i = 0; i < 3; i++) await ui.key({ key: 'backspace' })
   await type(ui, 'e')
   expect(await drawn(ui)).toEqual(['README.md'])
@@ -397,7 +397,8 @@ test('Enter on a found file shows its folder with the file selected, and closes 
   await shows(ui, /Find: app · 1 match$/)
   await ui.key({ key: 'return' })
   await hides(ui, /Find:/)
-  await shows(ui, /2 items · D:\\proj\\src/)
+  await shows(ui, /^2 items$/)
+  await shows(ui, /^D:\\proj\\src$/)
   expect(await selected(ui)).toBe('app.ts')
 })
 
@@ -470,9 +471,9 @@ test('a double click into a folder while a filter is being typed ends the filter
   await ui.key({ key: '/' })
   await type(ui, 'sr')
   expect(await drawn(ui)).toEqual(['src/'])
-  // The first row of the list is under the header row.
-  await ui.pointer({ type: 'down', x: 3, y: 1, button: 'left' })
-  await ui.pointer({ type: 'down', x: 3, y: 1, button: 'left' })
+  // The first row of the list is under the views' names and the folder's path.
+  await ui.pointer({ type: 'down', x: 3, y: 2, button: 'left' })
+  await ui.pointer({ type: 'down', x: 3, y: 2, button: 'left' })
   expect(await drawn(ui)).toEqual(['app.ts'])
   await hides(ui, /Filter:/)
 })
@@ -512,4 +513,293 @@ test('in a narrow pane the Explorer shows every key hint on more lines instead o
   await shows(ui, /f find/)
   await shows(ui, /\/ filter/)
   await shows(ui, /Backspace up/)
+})
+
+// All text the Files tab draws, one drawn line per item, top to bottom.
+const textLines = async (ui: any): Promise<string[]> => (await ui.findAll({ type: 'Text', in: 'files' })).map((t: any) => String(t.text))
+
+test('the folder being shown stands above the list, wrapped instead of cut, and clicks still hit the right row', async ($, on) => {
+  const deep = `${ROOT}\\a-folder-with-a-long-name\\another-long-folder-name`
+  world(on, {
+    [ROOT]: [dir('a-folder-with-a-long-name')],
+    [`${ROOT}\\a-folder-with-a-long-name`]: [dir('another-long-folder-name')],
+    [deep]: [file('one.txt'), file('two.txt')],
+  })
+  const ui = await open($, 34, 24)
+  for (const name of ['a-folder-with-a-long-name/', 'another-long-folder-name/']) {
+    await select(ui, name)
+    await ui.key({ key: 'return' })
+  }
+  // The three lines of the path come right before the row that opens the session folder.
+  const lines = await textLines(ui)
+  const at = lines.indexOf('D:\\proj\\')
+  expect(lines.slice(at, at + 3)).toEqual(['D:\\proj\\', 'a-folder-with-a-long-name\\', 'another-long-folder-name'])
+  expect(lines.slice(at + 3).join(' ')).toContain('Open session folder')
+  // Row 0 has the views, rows 1 to 3 the path, 4 "Open session folder", 5 "..", 6 one.txt.
+  await ui.pointer({ type: 'down', x: 3, y: 6, button: 'left' })
+  expect(await selected(ui)).toBe('one.txt')
+  // A click on the path changes nothing.
+  await ui.pointer({ type: 'down', x: 3, y: 2, button: 'left' })
+  expect(await selected(ui)).toBe('one.txt')
+})
+
+test('a search names the session folder, because that is where it looks', async ($, on) => {
+  const { git } = world(on, TREE())
+  git.files = ['README.md']
+  const ui = await open($)
+  await select(ui, 'src/')
+  await ui.key({ key: 'return' })
+  await shows(ui, /^D:\\proj\\src$/)
+  await ui.key({ key: 'f' })
+  await shows(ui, /^D:\\proj$/)
+  await ui.key({ key: 'backspace' })
+  await shows(ui, /^D:\\proj\\src$/)
+})
+
+// Goes from the Explorer to the Session view.
+const toSession = async (ui: any) => {
+  await ui.key({ key: 'right' })
+  await shows(ui, /\[Session\]/)
+}
+
+test('the Session view lists the main folder once, then the added ones with where they came from', async ($, on) => {
+  const { session } = world(on, TREE())
+  // The engine names the main folder too, with other slashes, and one folder twice.
+  session.folders = [
+    { path: 'd:/PROJ/', source: 'session' },
+    { path: 'E:/shared/docs', source: 'session' },
+    { path: 'D:\\', source: 'cli' },
+    { path: 'E:\\shared\\docs', source: 'project' },
+    { path: 'E:\\new', source: 'a-source-of-a-later-version' },
+  ]
+  const ui = await open($)
+  await toSession(ui)
+  const lines = (await textLines(ui)).filter(l => /^(> | {2})\S/.test(l))
+  expect(lines).toEqual(['> D:\\proj', '  main folder', '  E:\\shared\\docs', '  added in this session', '  D:\\', '  added at the start with --add-dir', '  E:\\new', '  added'])
+  await shows(ui, /^4 folders$/)
+  await hides(ui, /Open session folder/)
+})
+
+test('the Session view says when Claude Code gives no list of folders', async ($, on) => {
+  const { session } = world(on, TREE())
+  session.folders = undefined
+  const ui = await open($, 100)
+  await toSession(ui)
+  await shows(ui, /does not say here whether other folders were added/)
+  await shows(ui, /^1 folder$/)
+})
+
+test('left and right, and a click on a name, switch between the two views', async ($, on) => {
+  world(on, TREE())
+  const ui = await open($)
+  await shows(ui, /\[Explorer\]/)
+  await hides(ui, /Changes/)
+  await ui.key({ key: 'left' })
+  await shows(ui, /\[Explorer\]/)
+  await ui.key({ key: 'right' })
+  await ui.key({ key: 'right' })
+  await shows(ui, /\[Session\]/)
+  await ui.key({ key: 'left' })
+  await shows(ui, /\[Explorer\]/)
+  // The names stand at columns 0 and 11.
+  for (const [x, name] of [[12, 'Session'], [3, 'Explorer'], [19, 'Session']] as const) {
+    await ui.pointer({ type: 'down', x, y: 0, button: 'left' })
+    await shows(ui, new RegExp(`\\[${name}\\]`))
+  }
+})
+
+test('@ in the Session view gives a full path, or one from the session folder for a folder inside it', async ($, on) => {
+  const { session, filled } = world(on, TREE())
+  session.folders = [{ path: 'D:\\', source: 'session' }, { path: 'E:\\My Docs', source: 'session' }, { path: `${ROOT}\\src`, source: 'session' }]
+  const ui = await open($)
+  await toSession(ui)
+  for (let i = 0; i < 4; i++) {
+    await ui.key({ key: '@' })
+    await ui.key({ key: 'down' })
+  }
+  expect(filled.map(f => f.text)).toEqual(['@D:/proj/ ', '@D:/ ', '@"E:/My Docs/" ', '@src/ '])
+})
+
+test('Enter browses an added folder in the Explorer, never above it, and the main folder leads back', async ($, on) => {
+  const { session, git, filled, ran } = world(on, { ...TREE(), 'E:\\docs': [dir('2026'), file('plan.md')], 'E:\\docs\\2026': [file('q1.md')] })
+  session.folders = [{ path: 'E:/docs', source: 'session' }]
+  const ui = await open($)
+  await toSession(ui)
+  await ui.key({ key: 'down' })
+  await ui.key({ key: 'return' })
+  await shows(ui, /\[Explorer\]/)
+  await shows(ui, /^E:\\docs$/)
+  expect(await drawn(ui)).toEqual(['2026/', 'plan.md'])
+  // At its top, Backspace goes nowhere; in a subfolder it goes up.
+  await ui.key({ key: 'backspace' })
+  await shows(ui, /^E:\\docs$/)
+  await select(ui, '2026/')
+  await ui.key({ key: 'return' })
+  await shows(ui, /^E:\\docs\\2026$/)
+  await select(ui, 'q1.md')
+  await ui.key({ key: '@' })
+  await ui.key({ key: 'backspace' })
+  await shows(ui, /^E:\\docs$/)
+  // A search looks through that folder too.
+  git.files = ['2026/q1.md', 'plan.md']
+  await ui.key({ key: 'f' })
+  await type(ui, 'q1')
+  await ui.key({ key: 'return' })
+  await ui.key({ key: '@' })
+  expect(filled.map(f => f.text)).toEqual(['@E:/docs/2026/q1.md ', '@E:/docs/2026/q1.md '])
+  await ui.key({ key: 'return' })
+  await shows(ui, /^E:\\docs\\2026$/)
+  // The top row opens the added folder, not the session's.
+  await ui.key({ key: 'home' })
+  await shows(ui, /Open top folder in Total Commander/)
+  await ui.key({ key: 'return' })
+  expect(ran.at(-1)).toBe('explorer.exe E:\\docs')
+  await toSession(ui)
+  await ui.key({ key: 'return' })
+  await shows(ui, /^D:\\proj$/)
+  await shows(ui, /Open session folder in Total Commander/)
+})
+
+test('an added folder stays in the Explorer after a cd, and is left when it is no longer part of the session', async ($, on) => {
+  const { session, clock } = world(on, { ...TREE(), 'E:\\docs': [file('plan.md')] })
+  session.folders = [{ path: 'E:\\docs', source: 'session' }]
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
+  const ui = await open($)
+  await toSession(ui)
+  await ui.key({ key: 'down' })
+  await ui.key({ key: 'return' })
+  session.cwd = `${ROOT}\\src`
+  await clock.advance(5000)
+  await shows(ui, /^E:\\docs$/)
+  session.folders = []
+  await clock.advance(5000)
+  await shows(ui, /^D:\\proj\\src$/)
+})
+
+test('the Session view shows the current folder only when a cd moved it, within 5 seconds', async ($, on) => {
+  const { session, clock } = world(on, TREE())
+  session.folders = [{ path: `${ROOT}/docs`, source: 'session' }]
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
+  const ui = await open($, 100)
+  await toSession(ui)
+  await hides(ui, /current folder/)
+  session.cwd = `${ROOT}\\src`
+  await clock.advance(5000)
+  await shows(ui, /^ {2}D:\\proj\\src$/)
+  await shows(ui, /current folder: Claude's commands run here now$/)
+  await shows(ui, /^3 folders$/)
+  // In a folder that was also added, there is one row that says both.
+  session.cwd = `${ROOT}\\docs`
+  await clock.advance(5000)
+  await shows(ui, /run here now \(added in this session\)$/)
+  await shows(ui, /^2 folders$/)
+})
+
+test('the Session view lists the scratchpad, the transcript and the audit log, when they are there', async ($, on) => {
+  const leads: Record<string, 'dir' | 'file'> = { 'T:\\pad': 'dir', 'C:\\t\\s1.jsonl': 'file' }
+  const { session, ran, filled, clock } = world(on, { ...TREE(), 'T:\\pad': [file('note.txt')] }, leads, { USERPROFILE: 'C:\\me' })
+  on('session.id', () => ({ value: 's1' }))
+  session.scratchpad = 'T:\\pad'
+  session.transcript = 'C:\\t\\s1.jsonl'
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
+  const ui = await open($, 100)
+  await toSession(ui)
+  await shows(ui, /^2 folders · 1 file$/)
+  await hides(ui, /audit log/)
+  // The log is made with its first entry, and then shows up by itself.
+  const now = new Date()
+  const log = `C:\\me\\.claude\\audit\\${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}\\s1.log`
+  leads[log.replace('C:\\me\\.claude\\audit\\', 'C:\\me/.claude/audit/').replace('\\s1.log', '/s1.log')] = 'file'
+  leads[log] = 'file'
+  await clock.advance(5000)
+  await shows(ui, /^2 folders · 2 files$/)
+  await shows(ui, /audit log of this session/)
+  // Enter opens a file, `o` shows it in its folder, `@` names it without a slash.
+  await ui.key({ key: 'end' })
+  await ui.key({ key: 'return' })
+  await ui.key({ key: 'o' })
+  await ui.key({ key: '@' })
+  await ui.key({ key: 'up' })
+  await ui.key({ key: 'return' })
+  expect(ran.filter(r => r.startsWith('explorer.exe'))).toEqual([`explorer.exe ${log}`, `explorer.exe /select,${log}`, 'explorer.exe C:\\t\\s1.jsonl'])
+  expect(filled.map(f => f.text)).toEqual([`@${log.replace(/\\/g, '/')} `])
+  // The scratchpad is a folder: Enter browses it.
+  await ui.key({ key: 'up' })
+  await ui.key({ key: 'return' })
+  await shows(ui, /^T:\\pad$/)
+  expect(await drawn(ui)).toEqual(['note.txt'])
+})
+
+test('o opens a folder in Total Commander, a double click browses it, and one that is gone is explained', async ($, on) => {
+  const { session, ran, toasts } = world(on, { ...TREE(), 'E:\\docs': [file('plan.md')] })
+  session.folders = [{ path: 'E:/docs', source: 'session' }, { path: 'F:\\gone', source: 'session' }]
+  const ui = await open($, 60, 30)
+  await toSession(ui)
+  await ui.key({ key: 'end' })
+  await ui.key({ key: 'o' })
+  expect(ran.filter(r => r.startsWith('explorer.exe'))).toEqual([])
+  expect(toasts.join()).toContain('F:\\gone could not be opened')
+  await ui.key({ key: 'up' })
+  await ui.key({ key: 'o' })
+  expect(ran.filter(r => r.startsWith('explorer.exe'))).toEqual(['explorer.exe E:\\docs'])
+  // Each row takes a blank line, its path and what it is: E:\docs is on lines 4 to 6.
+  await ui.pointer({ type: 'down', x: 3, y: 5, button: 'left' })
+  await ui.pointer({ type: 'down', x: 3, y: 5, button: 'left' })
+  await shows(ui, /^E:\\docs$/)
+  expect(await drawn(ui)).toEqual(['plan.md'])
+})
+
+test('a message naming a folder that is not in the session is not acted on', async ($, on) => {
+  const { ran, filled, copied } = world(on, TREE(), { 'C:\\Windows': 'dir' })
+  const ui = await open($)
+  await ui.post({ openPlace: 'C:\\Windows' })
+  await ui.post({ openPlace: 'C:\\Windows', focus: true })
+  await ui.post({ refPlace: 'C:\\Windows' })
+  expect([ran.filter(r => r.startsWith('explorer.exe')), filled, copied]).toEqual([[], [], []])
+  await shows(ui, /^D:\\proj$/)
+})
+
+test('in a small pane long folders wrap, and the selected one is always in sight', async ($, on) => {
+  const { session } = world(on, TREE())
+  session.folders = Array.from({ length: 6 }, (_, i) => ({ path: `E:\\a-rather-long-folder-name\\project-number-${i}`, source: 'session' }))
+  const ui = await open($, 34, 14)
+  await toSession(ui)
+  await hides(ui, /project-number-5/)
+  await ui.key({ key: 'end' })
+  await shows(ui, /^> E:\\a-rather-long-folder-name\\$/)
+  await shows(ui, /^ {2}project-number-5$/)
+  await hides(ui, /D:\\proj/)
+  await wheel($, -3)
+  await ui.key({ key: 'home' })
+  await shows(ui, /^> D:\\proj$/)
+  await shows(ui, /\? keys/)
+})
+
+test('Enter on a found file that is hidden shows the hidden names, with the file selected', async ($, on) => {
+  const { git } = world(on, { [ROOT]: [dir('.github'), file('.editorconfig'), file('app.ts')] })
+  git.files = ['.editorconfig', 'app.ts']
+  const ui = await open($)
+  await ui.key({ key: 'f' })
+  await type(ui, 'app')
+  await ui.key({ key: 'return' })
+  await ui.key({ key: 'return' })
+  // An ordinary file changes nothing about what is hidden.
+  expect(await drawn(ui)).toEqual(['app.ts'])
+  await ui.key({ key: 'f' })
+  await type(ui, 'editorc')
+  await ui.key({ key: 'return' })
+  await ui.key({ key: 'return' })
+  expect(await drawn(ui)).toEqual(['.github/', '.editorconfig', 'app.ts'])
+  expect(await selected(ui)).toBe('.editorconfig')
+})
+
+test('a filter that finds nothing says that hidden names were left out', async ($, on) => {
+  world(on, { [ROOT]: [file('.editorconfig'), file('app.ts')] })
+  const ui = await open($, 100)
+  await ui.key({ key: '/' })
+  await type(ui, 'editor')
+  await shows(ui, /Hidden names \(1\) were not looked at/)
+  await ui.key({ key: 'return' })
+  await ui.key({ key: 'h' })
+  expect(await drawn(ui)).toEqual(['.editorconfig'])
 })

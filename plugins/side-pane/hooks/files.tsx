@@ -1,7 +1,7 @@
 // Files and Git tabs: the client module that draws a list of files. The Files tab
-// (mode 'session') has two views, Changes (the files Claude wrote or edited) and
-// Explorer (the session's folder and its subfolders); the Git tab (mode 'git') lists
-// what `git status` reports. register.tsx passes the rows and the mode. The module
+// (mode 'session') has two views: Explorer (the session's folder and its subfolders)
+// and Session (the folders Claude works in, and the files the session keeps). The Git
+// tab (mode 'git') lists what `git status` reports. register.tsx passes the rows and the mode. The module
 // also draws a file or report being viewed, the list of keys (`?`), and the text of
 // the Explorer's filter (`/`) and search (`f`) as it is typed.
 import type { ClientModule } from 'claude-code'
@@ -21,13 +21,20 @@ type Row = {
 // a junction or symbolic link (isDir then says what it leads to; isBroken: nowhere).
 // `path` is set for a file that a search (`f`) found: its path from the session's folder.
 type Entry = { name: string; isDir: boolean; special?: 'tc'; isLink?: boolean; isBroken?: boolean; path?: string }
+// One row of the Session view: the full path of a folder or a file, and in words what it is.
+type Place = { path: string; note: string; isFile?: boolean }
+// The two views of the Files tab, in the order of their buttons.
+type View = 'explorer' | 'session'
+const VIEWS: { id: View; label: string }[] = [
+  { id: 'explorer', label: 'Explorer' },
+  { id: 'session', label: 'Session' },
+]
 // The document shown in place of the list (isCheck: the reviewer agent's report).
 type Doc = { name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string; isCheck?: boolean }
 // What register.tsx passes. `git` is the list from git status, or null until it has been
 // read; `gitNote` says why it is empty when git could not answer.
 type Props = {
   mode?: 'session' | 'git'
-  rows: Row[]
   explorer?: Entry[]
   explorerDir?: string
   explorerUp?: boolean
@@ -45,6 +52,8 @@ type Props = {
   explorerFind?: string | null
   explorerPartial?: boolean
   explorerNote?: string
+  // The Session view's folders, the main one first, and then its files.
+  places?: Place[]
   // Files tab only: the rows the mouse wheel and the page keys asked to scroll, added
   // up by the hooks module. The list moves by how much this number changed.
   wheel?: number
@@ -74,7 +83,7 @@ type State = {
   sel: number
   top?: number
   menuSel?: number
-  sub?: 'changes' | 'explorer'
+  sub?: View
   want?: string
   vtop?: number
   lastClick?: { i: number; t: number }
@@ -102,8 +111,6 @@ const ACTIONS: { key: string; act: GitAct; label: string }[] = [
 const DOUBLE_CLICK_MS = 500
 // Most rows drawn while the pane has not said how tall it is.
 const UNSIZED_ROWS = 200
-// The header's second button, Changes, starts at this column (after "[Explorer] ").
-const CHANGES_COL = 11
 
 // File name colors: markdown is light blue, bright blue when selected; any
 // other file is the default color, white when selected.
@@ -198,17 +205,16 @@ const HELP_FILES: Doc = {
     '- **/**: narrow the folder to the names that contain what you type; Enter keeps the short list, Backspace then shows everything again',
     '- **f**: find a file anywhere in the session folder by part of its name or path; Enter keeps the list, and Enter on a file goes to its folder',
     '- **r**: read the folder again (it is also read every 5 seconds)',
-    '- **h**: hide, or show again, what git ignores and names that start with a dot',
-    '- **← →**: switch between Explorer and Changes',
+    '- **h**: show, or hide again, what git ignores and names that start with a dot (hidden at the start)',
+    '- **← →**: switch between Explorer and Session',
     '',
     'A row that ends in → is a junction or a link: what it shows lies elsewhere on the disk.',
     '',
-    '## Changes',
-    '- **Enter**: open the file',
-    '- **v**: view the file here',
-    '- **d**: show what changed since the last commit',
+    '## Session',
+    'The folders Claude works in (the main one, the current one if it differs, and the added ones), and the files the session keeps.',
+    '- **Enter** or a double click: browse the folder in the Explorer, or open the file',
+    '- **o**: show the folder or file in Total Commander',
     '- **@**: put `@path` into the prompt box at the cursor',
-    '- **o**: show the file in Total Commander',
     '',
     '## When a file is shown',
     '- **↑ ↓**: one line',
@@ -424,17 +430,32 @@ const wrapWords = (text: string, width: number, gap = ' '): string[] => {
   return out
 }
 
+// Breaks a folder's path into lines of at most `width` columns, after a slash where
+// that is possible. Nothing is left out: a name longer than a line goes on in the next.
+const wrapPath = (path: string, width: number): string[] => {
+  const out: string[] = []
+  for (const part of path.split(/(?<=[\\/])/)) {
+    const last = out.length - 1
+    if (last >= 0 && out[last]!.length + part.length <= width) out[last] += part
+    else for (let i = 0; i < part.length; i += width) out.push(part.slice(i, i + width))
+  }
+  return out
+}
+
 // Surface module: draws the list (or the viewer or the `b` choices in its place). Up/Down
 // move; the other keys ask the hooks module (via post) to act on the selected row.
 const Files: ClientModule<Props, State> = (props, surface) => {
   const { Box, Text } = surface.elements
-  // Which list this tab draws: the files Claude changed with its own tools
-  // (session), or what git reports as changed (git).
+  // Which tab this is: Files (session), or Git (git), whose rows are the files git
+  // reports as changed.
   const mode = props.mode ?? 'session'
-  const rows = mode === 'git' ? (props.git ?? []) : props.rows
-  // The Files tab's two views (buttons in a header row): Changes or Explorer.
-  // Explorer is the default view; Changes is the other.
-  const explorer = mode === 'session' && surface.state?.sub !== 'changes'
+  const rows = mode === 'git' ? (props.git ?? []) : []
+  // The Files tab's view (buttons in a header row); Explorer is the default. The Git
+  // tab has none.
+  const view: View | undefined = mode === 'session' ? (surface.state?.sub ?? 'explorer') : undefined
+  const explorer = view === 'explorer'
+  const inSession = view === 'session'
+  const places = inSession ? (props.places ?? []) : []
   const entries = explorer ? (props.explorer ?? []) : []
   // A filter (`/`) narrows the Explorer's folder; a search (`f`) lists matching files of
   // the whole session folder. `typing` says which of the two is being typed now. Once
@@ -445,7 +466,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   const query: 'filter' | 'find' | undefined = typing ?? (finding ? 'find' : filtered ? 'filter' : undefined)
   const queryText = typing ? (surface.state?.text ?? '') : finding ? (props.explorerFind ?? '') : (props.explorerFilter ?? '')
   // Number of items in the list now showing, and how many screen rows each takes.
-  const n = explorer ? entries.length : rows.length
+  const n = explorer ? entries.length : inSession ? places.length : rows.length
   const per = explorer ? 1 : PER
   // Usable columns: the narrower of the region and the pane body (hooks pass it
   // as props.cols, which also covers the first frame), less 1 spare column so a
@@ -517,8 +538,10 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       notices.push(`${info.host === 'GitHub' ? 'GitHub' : 'The remote'} has commits that are not on this PC, for example from an edit on its website. Until they are here, you cannot push.`)
     for (const notice of notices) say(notice, '#ffd43b', true)
   }
-  // Rows above the list: the Files tab's two buttons, or the Git tab's status block.
-  const HEADER = mode === 'session' ? 1 : info && !viewing ? status.length + 1 : 0
+  // The Explorer says above its list which folder it shows, on as many lines as the path needs.
+  const pathLines = explorer && !viewing ? wrapPath(props.explorerDir ?? '', width) : []
+  // Rows above the list: the Files tab's buttons and that path, or the Git tab's status block.
+  const HEADER = mode === 'session' ? 1 + pathLines.length : info && !viewing ? status.length + 1 : 0
   // The name of the folder being shown: the last part of its path.
   const hereName = (props.explorerDir ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
   // Keeps the other parts of the state when one part changes.
@@ -542,9 +565,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
           : Math.min(saved, Math.max(0, n - 1))
   // The footer: a blank spacer, the count (or why the list is empty), and the key hints.
   // The Git tab lists only the keys that work now, on as many lines as the width needs.
-  const TOOLS = '(Write, Edit, NotebookEdit)'
-  const what = mode === 'git' ? '(git status)' : TOOLS
-  const empty = mode === 'git' ? (props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes') : 'No changed files yet'
+  const empty = props.git == null ? 'Loading git status…' : props.gitNote || 'No uncommitted changes'
   let hints: string[] = []
   if (help) {
     hints = ['↑/↓ line · Space or click = page', '? or q back']
@@ -560,10 +581,9 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ? [typing === 'find' ? 'type part of a name or path · Enter keep' : 'type to narrow this folder · Enter keep', '↑/↓ select · Backspace erase']
       : query === 'find'
         ? ['↑/↓ select · Enter go to it · Backspace close', 'v view · @ prompt · o TC · / change · ? keys']
-        : [
-            explorer ? `↑/↓ select · Enter open · Backspace ${query === 'filter' ? 'show all' : 'up'}` : n > 0 ? '↑/↓ select · Enter open · v view · d diff' : TOOLS,
-            explorer ? more : n > 0 ? '←/→ views · @ to prompt · o TC · ? keys' : '←/→ Explorer / Changes · ? keys',
-          ]
+        : inSession
+          ? ['↑/↓ select · Enter open · o TC · @ prompt', '/add-dir adds a folder · ←/→ views · ? keys']
+          : [`↑/↓ select · Enter open · Backspace ${query === 'filter' ? 'show all' : 'up'}`, more]
   } else if (props.gitNotRepo) {
     hints = ['i create a repository · r refresh · ? keys']
   } else if (menu) {
@@ -574,9 +594,8 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       [...ACTIONS.filter(a => can(a.act)).map(a => a.label), 'r refresh', '? keys'].join(' · '),
     ]
   }
-  // In the Git tab and the Explorer a hint too long for the pane goes on to a next
-  // line, between two keys; elsewhere it is cut at the pane's edge.
-  const hintLines = mode === 'git' || explorer ? hints.flatMap(h => wrapWords(h, width, ' · ')) : hints
+  // A hint too long for the pane goes on to a next line, between two keys.
+  const hintLines = hints.flatMap(h => wrapWords(h, width, ' · '))
   const FOOT = 2 + hintLines.length
   const vlines = doc ? docLines(doc, width) : []
   const vrows = surface.rows > 0 ? Math.max(1, surface.rows - FOOT - HEADER) : Math.max(1, vlines.length)
@@ -595,11 +614,33 @@ const Files: ClientModule<Props, State> = (props, surface) => {
   // How many rows are drawn: those that fit. While the pane's height is not known yet,
   // at most UNSIZED_ROWS, because a drawing that is too large is refused as a whole;
   // the rest is reached by moving the selection.
-  const visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - FOOT - HEADER) / per)) : Math.min(n, UNSIZED_ROWS)
-  const maxTop = Math.max(0, n - visible)
+  let visible = surface.rows > 0 ? Math.max(1, Math.floor((surface.rows - FOOT - HEADER) / per)) : Math.min(n, UNSIZED_ROWS)
+  let maxTop = Math.max(0, n - visible)
+  // The Session view's rows: a blank line, the whole path on as many lines as it needs,
+  // and what the folder or file is. Their heights differ, so how many fit is counted
+  // from the row the list starts with (at least that one).
+  const blocks = places.map(p => ({ ...p, lines: wrapPath(p.path, width - 2), notes: wrapWords(p.note, width - 2) }))
+  const heights = blocks.map(b => 1 + b.lines.length + b.notes.length)
+  const fitFrom = (from: number) => {
+    let room = surface.rows > 0 ? surface.rows - FOOT - HEADER : Infinity
+    let count = 0
+    for (const height of heights.slice(from)) {
+      room -= height
+      if (room < 0) break
+      count++
+    }
+    return Math.max(1, count)
+  }
+  if (inSession) {
+    maxTop = 0
+    while (maxTop + fitFrom(maxTop) < n) maxTop++
+  }
   let top = Math.min(surface.state?.top ?? 0, maxTop)
   if (sel < top) top = sel
-  if (sel >= top + visible) top = sel - visible + 1
+  if (inSession) {
+    while (top + fitFrom(top) <= sel) top++
+    visible = fitFrom(top)
+  } else if (sel >= top + visible) top = sel - visible + 1
   // The name the Explorer remembers for a row, so the selection can follow the file.
   const nameAt = (i: number) => (explorer ? (entries[i]?.path ?? entries[i]?.name) : undefined)
   const move = (target: number) => {
@@ -628,9 +669,19 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     }
   }
 
-  // Enter, or a double click, on an Explorer row: the top row opens the session
+  // Shows another view of the Files tab. A filter or search being typed ends with it.
+  const showView = (to: View) => put({ sel: to === 'explorer' ? -1 : 0, top: 0, sub: to, typing: undefined, text: undefined })
+
+  // Enter, or a double click, on a row of the Session view shows that folder in the
+  // Explorer, or opens that file. On an Explorer row: the top row opens the session
   // folder in Total Commander, ".." goes up, a folder is entered, a file is opened.
   const activate = (index: number) => {
+    if (inSession) {
+      const place = places[index]
+      if (!place) return
+      if (!place.isFile) showView('explorer')
+      return surface.post({ openPlace: place.path })
+    }
     const entry = entries[index]
     if (entry?.path !== undefined) {
       // A file the search found: show its folder, with this file selected.
@@ -718,8 +769,16 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       if (kind === 'find' && !finding) surface.post({ find: '' })
       return put({ sel: saved, top, selName: surface.state?.selName, typing: kind, text: kind === 'find' ? (finding ? (props.explorerFind ?? '') : '') : (props.explorerFilter ?? '') })
     }
+    // Session view: `o` shows the folder or file in Total Commander, and `@` puts its
+    // path into the prompt. `v` and `d` belong to the lists of files and do nothing here.
+    if (inSession && ['o', '@', 'v', 'd'].includes(k.key)) {
+      const place = places[sel]
+      if (k.key === 'o' && place) surface.post({ openPlace: place.path, focus: true })
+      else if (k.key === '@' && place) surface.post({ refPlace: place.path })
+      return
+    }
     // `v` shows a file's content in place of the list (Markdown formatted, other text
-    // with line numbers); `d` shows a Changes or Git row's diff; `@` copies `@path` for
+    // with line numbers); `d` shows a Git row's diff; `@` copies `@path` for
     // the prompt. The hooks module checks the name or path before acting on it.
     if (k.key === 'v' || k.key === 'd' || k.key === '@') {
       const entry = explorer ? entries[sel] : undefined
@@ -751,9 +810,11 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     }
     // `i`: create a repository, offered only when git said there is none here.
     if (k.key === 'i' && mode === 'git' && props.gitNotRepo) return surface.post({ gitInit: true })
-    // Files tab: left and right switch between Changes and Explorer.
-    if (mode === 'session' && k.key === 'left') return put({ sel: -1, top: 0, sub: 'explorer', typing: undefined, text: undefined })
-    if (mode === 'session' && k.key === 'right') return put({ sel: 0, top: 0, sub: 'changes', typing: undefined, text: undefined })
+    // Files tab: left and right go to the view before or after this one, if there is one.
+    if (mode === 'session' && (k.key === 'left' || k.key === 'right')) {
+      const to = VIEWS[VIEWS.findIndex(v => v.id === view) + (k.key === 'left' ? -1 : 1)]
+      return to ? showView(to.id) : undefined
+    }
     // Explorer: Backspace closes a search, else clears a filter, else goes up a folder;
     // `o` opens the selected folder in Total Commander.
     if (explorer && k.key === 'backspace') {
@@ -775,7 +836,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       if (entry?.special === 'tc') return surface.post({ openCurrent: true })
       return entry && entry.name !== '..' ? surface.post({ openEntry: entry.name, focus: true }) : undefined
     }
-    // `o` in the Changes and Git lists: show the selected file in Total Commander.
+    // `o` in the Git list: show the selected file in Total Commander.
     if (!explorer && k.key === 'o') {
       const row = rows[sel]
       return row ? surface.post({ focusPath: row.path }) : undefined
@@ -788,7 +849,7 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     else if (k.key === 'home') move(0)
     else if (k.key === 'end') move(n - 1)
     else if (k.key === 'return') {
-      if (explorer) {
+      if (explorer || inSession) {
         activate(sel)
       } else {
         const row = rows[sel]
@@ -797,6 +858,21 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     }
   })
 
+  // The row of the list at this many lines below the header, or -1 when there is none.
+  const rowAt = (y: number): number => {
+    if (y < 0) return -1
+    if (!inSession) {
+      const i = top + Math.floor(y / per)
+      return y < visible * per && i < n ? i : -1
+    }
+    let end = 0
+    for (let i = top; i < Math.min(n, top + visible); i++) {
+      end += heights[i] ?? 0
+      if (y < end) return i
+    }
+    return -1
+  }
+
   // Mouse. Under the header (Files tab only), the list starts; the footer is at the bottom.
   surface.onPointer(p => {
     if (p.type !== 'down') return
@@ -804,29 +880,30 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     // half of the text one page up, in the lower half one page down.
     if (menu) return // the choices are made with the keyboard; the list is not showing
     if (viewing) return vscroll(vtop + (p.y - HEADER < vrows / 2 ? -vrows : vrows))
-    // The header row holds the two view names.
-    if (mode === 'session' && p.y < HEADER) return put(p.x < CHANGES_COL ? { sel: -1, top: 0, sub: 'explorer', typing: undefined, text: undefined } : { sel: 0, top: 0, sub: 'changes', typing: undefined, text: undefined })
-    if (p.y < HEADER) return
-    const y = p.y - HEADER
-    const i = top + Math.floor(y / per)
-    if (y >= 0 && y < visible * per && i < n) {
+    // The first row holds the names of the views, each with its brackets and a space after it.
+    if (mode === 'session' && p.y === 0) {
+      let end = 0
+      const hit = VIEWS.find(v => p.x < (end += v.label.length + 3))
+      return hit ? showView(hit.id) : undefined
+    }
+    const i = rowAt(p.y - HEADER)
+    if (i >= 0) {
       // The pointer events carry no click count, so a double click is two clicks on
-      // the same Explorer row within DOUBLE_CLICK_MS.
+      // the same row (of the Explorer or the Session view) within DOUBLE_CLICK_MS.
       const now = Date.now()
       const last = surface.state?.lastClick
-      if (explorer && last && last.i === i && now - last.t < DOUBLE_CLICK_MS) return activate(i)
+      if ((explorer || inSession) && last && last.i === i && now - last.t < DOUBLE_CLICK_MS) return activate(i)
       surface.setState({ sel: i, top, sub: surface.state?.sub, typing: surface.state?.typing, text: surface.state?.text, selName: nameAt(i), lastClick: { i, t: now } })
     }
   })
 
   // The Explorer's count line: how many items are listed, out of how many when the
-  // folder has more than the list shows, and how many `h` left out. The count is
-  // never cut; the folder's path after it gives way first.
+  // folder has more than the list shows, and how many `h` left out.
   const listed = entries.filter(en => !en.special && en.name !== '..').length
   const total = Math.max(listed, props.explorerTotal ?? 0)
   const counted =
     (total > listed ? `${listed} of ${total} items` : `${listed} ${listed === 1 ? 'item' : 'items'}`) +
-    (props.explorerHide ? ` · ${props.explorerHidden ?? 0} hidden (h shows them)` : '')
+    (props.explorerHide && props.explorerHidden ? ` · ${props.explorerHidden} hidden (h shows them)` : '')
   // With a filter or a search, that line shows the text (a block marks where typing
   // goes on) and how many match.
   const asked = `${queryText}${typing ? '▌' : ''}`
@@ -847,11 +924,13 @@ const Files: ClientModule<Props, State> = (props, surface) => {
       ) : explorer && query ? (
         <Text color="#ffd43b">{clipEnd(queried, width)}</Text>
       ) : explorer ? (
-        <Text color={DARK}>{counted.length >= width ? clipEnd(counted, width) : counted + clipStart(` · ${props.explorerDir ?? ''}`, width - counted.length)}</Text>
+        <Text color={DARK}>{clipEnd(counted, width)}</Text>
+      ) : inSession ? (
+        <Text color={DARK}>{clipEnd([plural(places.filter(p => !p.isFile).length, 'folder'), ...(places.some(p => p.isFile) ? [plural(places.filter(p => p.isFile).length, 'file')] : [])].join(' · '), width)}</Text>
       ) : rows.length > 0 ? (
         <Text>
           <Text color={LIGHT}>{`${rows.length} `}</Text>
-          <Text color={DARK}>{clipEnd(`changed ${what}`, Math.max(0, width - `${rows.length} `.length))}</Text>
+          <Text color={DARK}>{clipEnd('changed (git status)', Math.max(0, width - `${rows.length} `.length))}</Text>
         </Text>
       ) : (
         <Text color={DARK}>{clipEnd(info ? 'Newest commits: ↑ not pushed, ✔ pushed' : empty, width)}</Text>
@@ -908,15 +987,18 @@ const Files: ClientModule<Props, State> = (props, surface) => {
     ))
   }
 
-  // Files tab header: the two views as buttons, the one showing in brackets. A
-  // click on the left half picks Explorer, on the right half Changes.
+  // Files tab header: the views as buttons, the one showing in brackets, and in the
+  // Explorer the path of the folder it shows.
   const header =
     mode === 'session' ? (
-      <Text>
-        <Text bold={explorer} color={explorer ? 'white' : DARK}>{explorer ? '[Explorer]' : ' Explorer '}</Text>
-        <Text> </Text>
-        <Text bold={!explorer} color={!explorer ? 'white' : DARK}>{!explorer ? '[Changes]' : ' Changes '}</Text>
-      </Text>
+      <Box flexDirection="column">
+        <Text wrap="truncate-end">
+          {VIEWS.map(v => (
+            <Text key={v.id} bold={v.id === view} color={v.id === view ? 'white' : DARK}>{v.id === view ? `[${v.label}] ` : ` ${v.label}  `}</Text>
+          ))}
+        </Text>
+        {pathLines.map((line, i) => <Text key={String(i)} color={LIGHT}>{line}</Text>)}
+      </Box>
     ) : null
 
   return (
@@ -967,7 +1049,17 @@ const Files: ClientModule<Props, State> = (props, surface) => {
                 )
               })
           : null}
-        {menu || explorer || viewing ? [] : rows.slice(top, top + visible).map((r, k) => {
+        {viewing ? [] : blocks.slice(top, top + visible).map((b, k) => {
+          const isSel = top + k === sel
+          return (
+            <Box key={b.path} flexDirection="column">
+              <Text> </Text>
+              {b.lines.map((line, i) => <Text key={`p${i}`} bold={isSel} color={b.isFile ? (isSel ? 'white' : undefined) : isSel ? FOLDER_SELECTED : FOLDER}>{`${isSel && i === 0 ? '> ' : '  '}${line}`}</Text>)}
+              {b.notes.map((line, i) => <Text key={`n${i}`} color={LIGHT}>{`  ${line}`}</Text>)}
+            </Box>
+          )
+        })}
+        {menu || explorer || inSession || viewing ? [] : rows.slice(top, top + visible).map((r, k) => {
           const i = top + k
           return (
             <Box key={r.path} flexDirection="column">

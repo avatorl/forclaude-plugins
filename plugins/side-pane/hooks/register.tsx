@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { AgentRun, ChangedFile, GitAct, GitInfo, GitMenu } from '../types'
+import type { AgentRun, GitAct, GitInfo, GitMenu } from '../types'
 
 // Tab ids (also the pane ids), in the order the tabs appear, and the background.
 const AUDIT = 'audit'
@@ -14,17 +14,13 @@ const AGENTS = 'agents'
 const TABS = [FILES, GIT, AGENTS, AUDIT]
 const BG = '#000000'
 
-// Saved lists behind the Changes view and the Agents tab.
-const files = atom({ plugin: 'side-pane', key: 'files' } as const, [], {
-  shape: 'files-1',
-})
+// The saved list behind the Agents tab.
 const agents = atom({ plugin: 'side-pane', key: 'agents' } as const, [], {
   shape: 'agents-1',
 })
 
-// How many entries each saved list keeps.
+// How many entries that list keeps.
 const MAX_AGENTS = 50
-const MAX_FILES = 200
 
 // Makes each agent run's id unique within a millisecond.
 let runCounter = 0
@@ -40,15 +36,25 @@ const COMMIT_NOTE =
   'is committing the uncommitted changes (it does not push). You did not start it, and there is nothing you need to do.'
 // The Explorer view's current folder (absolute). Empty until first drawn, then it
 // is the session's folder; the person can go down into subfolders and back up, but
-// never above the session's folder.
+// never above the folder they started from.
 let explorerPath = ''
+// The folder the Explorer browses when the person opened one from the Session view, such
+// as an added folder. Empty: the session's own folder, also after it changes.
+let explorerBase = ''
+// The Explorer's top folder: the one opened from the Session view, else the session's.
+const explorerTop = async ($: any): Promise<string> => explorerBase || (await $.session.cwd().catch(() => ''))
+// What the Session view listed when it was last drawn, and the same as one text. The
+// timer compares a fresh list with the text, like it does for the Explorer's names.
+let placesDrawn: Place[] = []
+let placesSeen = ''
 // Most items of one folder that the Explorer lists; the footer says when more exist.
 const MAX_ENTRIES = 500
 // Most links (junctions, symbolic links) of one folder that are looked up to see
 // whether they lead to a folder; any further ones are shown as files.
 const MAX_LINKS = 50
-// True while the Explorer leaves out what git ignores and names that start with a dot (`h`).
-let explorerHide = false
+// True while the Explorer leaves out what git ignores and names that start with a dot. A
+// session starts that way; `h` shows them, and hides them again.
+let explorerHide = true
 // The names in the Explorer's folder when it was last drawn, as one text. The timer
 // compares a fresh listing with it, so the tab is drawn again only when a name
 // appeared or disappeared.
@@ -64,7 +70,11 @@ let filesWheel = 0
 let viewDoc: { tab: 'files' | 'git'; name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string; isCheck?: boolean } | null = null
 // Most of a file (in bytes) or a diff (in characters) that the viewer shows; the rest is cut.
 const VIEW_MAX = 200_000
-const sameDir = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
+// True when two paths name the same folder, whatever the case, the kind of slashes and a slash at the end.
+const sameDir = (a: string, b: string) => {
+  const plain = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return plain(a) === plain(b)
+}
 const joinDir = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, '')}${/^[A-Za-z]:/.test(dir) ? '\\' : '/'}${name}`
 const parentDir = (dir: string) => dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '')
 // True when `dir` is `root` or a folder below it ("D:\\proj2" is not inside "D:\\proj").
@@ -157,7 +167,7 @@ const split = (path: string) => {
 // a script, a shortcut, a file with no extension) is only shown in Explorer, so
 // a file Claude wrote is never run by a key press.
 const OPENABLE =
-  /\.(md|markdown|txt|log|csv|tsv|json|jsonc|yaml|yml|toml|ini|cfg|conf|xml|ts|tsx|jsx|mjs|cjs|css|scss|less|sql|dax|tmdl|pq|m|cs|java|go|rs|c|h|cpp|hpp|kt|swift|rb|php|r|ipynb|png|jpg|jpeg|gif|webp|bmp|ico|pdf|docx|xlsx|pptx)$/i
+  /\.(md|markdown|txt|log|csv|tsv|json|jsonc|jsonl|yaml|yml|toml|ini|cfg|conf|xml|ts|tsx|jsx|mjs|cjs|css|scss|less|sql|dax|tmdl|pq|m|cs|java|go|rs|c|h|cpp|hpp|kt|swift|rb|php|r|ipynb|png|jpg|jpeg|gif|webp|bmp|ico|pdf|docx|xlsx|pptx)$/i
 
 // Opens a file by that rule: with its default program, or shown selected in Explorer.
 const openFile = async ($: any, path: string): Promise<void> => {
@@ -341,6 +351,71 @@ const foundFile = (wanted: unknown): string =>
 // A path from the session's folder (with / separators) as a full path.
 const underRoot = (root: string, rel: string) => rel.split('/').reduce(joinDir, root)
 
+// Where Claude Code keeps the folders added to the session (with its permission rules).
+const ENGINE_RULES = { plugin: 'engine', key: 'rules' } as const
+// How a folder came to be in the session, in words, by the origin Claude Code gives for it.
+const FOLDER_ORIGINS: Record<string, string> = {
+  session: 'added in this session',
+  cli: 'added at the start with --add-dir',
+  command: 'added by a command',
+  user: 'added in your user settings',
+  project: 'added in the project settings',
+  local: 'added in the project settings',
+  flag: 'added with --settings',
+  policy: 'added by your organization',
+  engine: 'added by Claude Code',
+}
+
+// One row of the Session view: a folder or a file, and in words what it is.
+type Place = { path: string; note: string; isFile?: true }
+
+// The files Claude Code and the guard keep for this session, and its scratchpad folder.
+// Each is listed only when it is there: a session may have no scratchpad or keep no
+// transcript, and the audit log needs the guard-and-audit plugin.
+const ownPlaces = async ($: any): Promise<Place[]> => {
+  const info = await $.session.info().catch(() => undefined)
+  const logs: string[] = await auditPaths($).catch(() => [])
+  const wanted: Place[] = [
+    { path: info?.scratchpadDir ?? '', note: "scratchpad: Claude's temporary files" },
+    { path: info?.transcriptPath ?? '', note: 'transcript of the conversation', isFile: true },
+    // The newest log is last, but the person expects it first.
+    ...logs.reverse().map((path): Place => ({ path, note: 'audit log of this session', isFile: true })),
+  ]
+  const kinds = await Promise.all(wanted.map(p => (p.path ? $.fs.stat(p.path).then((s: any) => s.kind, () => '') : '')))
+  return wanted.filter((p, i) => kinds[i] === (p.isFile ? 'file' : 'dir'))
+}
+
+// The rows of the Session view: the main folder, the folder Claude's commands run in now
+// when a `cd` moved it elsewhere, the added folders, and what the session keeps itself.
+// Claude Code is asked for its own list of added folders, which may name the main folder
+// again (with other slashes) or one folder twice, so each folder is taken once. Asked
+// while the Files tab is drawn, this also has the tab drawn again when a folder is added.
+const sessionPlaces = async ($: any): Promise<Place[]> => {
+  const current: string = await $.session.cwd().catch(() => '')
+  const main: string = await $.session.root().catch(() => current)
+  const rules = await $.state.get(ENGINE_RULES).then((r: any) => r?.value, () => undefined)
+  // Without a list (the session runs on another machine, for example) say so, rather
+  // than let it look as if no folder was added.
+  const folders: Place[] = main ? [{ path: main, note: rules ? 'main folder' : 'main folder. Claude Code does not say here whether other folders were added.' }] : []
+  const moved: Place | undefined = current && !sameDir(current, main) ? { path: current, note: "current folder: Claude's commands run here now" } : undefined
+  if (moved) folders.push(moved)
+  let isMovedAdded = false
+  for (const added of rules?.directories ?? []) {
+    const origin = FOLDER_ORIGINS[added.source] ?? 'added'
+    if (moved && !isMovedAdded && sameDir(moved.path, added.path)) {
+      moved.note += ` (${origin})`
+      isMovedAdded = true
+    } else if (!folders.some(f => sameDir(f.path, added.path))) folders.push({ path: added.path, note: origin })
+  }
+  // Windows programs expect backslashes; some of these paths have forward ones.
+  return [...folders, ...(await ownPlaces($))].map(p => ({ ...p, path: /^([A-Za-z]:|\/\/)/.test(p.path) ? p.path.replace(/\//g, '\\') : p.path }))
+}
+
+// The row of the Session view that a message names, if there is one. Only such a folder
+// or file is ever opened or referred to from there.
+const sessionPlace = async ($: any, wanted: unknown): Promise<Place | undefined> =>
+  typeof wanted === 'string' ? (await sessionPlaces($)).find(p => clean(p.path) === wanted) : undefined
+
 // Types a file reference into the prompt box at the cursor, with a space after it
 // (and before it, when the draft does not end in one), so the person can go on
 // typing. Returns false when the box did not take it: a dialog is open, the session
@@ -354,44 +429,6 @@ const intoPrompt = async ($: any, ref: string): Promise<boolean> => {
   } catch {
     return false
   }
-}
-
-// Number of lines in a string (0 for an empty or missing one).
-const lines = (s: unknown) => (typeof s === 'string' && s.length > 0 ? s.split('\n').length : 0)
-
-// Added/removed line counts from the tool's diff, else from its input.
-const delta = (ran: any, fallbackAdded: number, fallbackRemoved: number) => {
-  const patch = ran?.result?.structuredPatch
-  if (Array.isArray(patch) && patch.length > 0) {
-    let added = 0
-    let removed = 0
-    for (const h of patch)
-      for (const l of h.lines ?? []) {
-        if (typeof l !== 'string') continue
-        if (l.startsWith('+')) added++
-        else if (l.startsWith('-')) removed++
-      }
-    return { added, removed }
-  }
-  return { added: fallbackAdded, removed: fallbackRemoved }
-}
-
-// Add a change to the list: the file's counts add up, and it moves to the top.
-const bump = (
-  list: readonly ChangedFile[],
-  path: string,
-  kind: ChangedFile['kind'],
-  d: { added: number; removed: number },
-): ChangedFile[] => {
-  const old = list.find(f => f.path === path)
-  const next: ChangedFile = {
-    path,
-    kind: old?.kind === 'new' ? 'new' : kind,
-    added: (old?.added ?? 0) + d.added,
-    removed: (old?.removed ?? 0) + d.removed,
-    at: Date.now(),
-  }
-  return [next, ...list.filter(f => f.path !== path)].slice(0, MAX_FILES)
 }
 
 // The pane body's size, so the Client covers the whole pane (a click anywhere in
@@ -487,8 +524,8 @@ const wantsClose = (text: string) => /\bclose\b/i.test(text)
 const tabFor = (text: string): string => {
   const t = text.toLowerCase()
   if (/\baudit\b/.test(t)) return AUDIT
-  if (/\b(files?|changes?|explorer)\b/.test(t)) return FILES
-  if (/\bgit\b/.test(t)) return GIT
+  if (/\b(files?|explorer)\b/.test(t)) return FILES
+  if (/\b(git|changes?)\b/.test(t)) return GIT
   if (/\bagents?\b/.test(t)) return AGENTS
   return FILES
 }
@@ -650,9 +687,12 @@ const followFolder = async ($: any): Promise<boolean> => {
   checkMessage = ''
   checkRunning = false
   viewDoc = null
-  explorerPath = ''
-  explorerFilter = ''
-  explorerFind = null
+  // A folder opened from the Session view does not depend on the session's folder. It stays.
+  if (!explorerBase) {
+    explorerPath = ''
+    explorerFilter = ''
+    explorerFind = null
+  }
   return true
 }
 
@@ -1292,10 +1332,9 @@ const loadGit = async ($: any): Promise<void> => {
   }
 }
 
-// True when a path is one the Changes list or the Git list shows. Only such a path is
-// ever read, diffed or copied, so a message cannot name an arbitrary file.
-const isListed = async ($: any, path: string): Promise<boolean> =>
-  (await read($, files)).some(f => f.path === path) || (gitRows ?? []).some(f => f.path === path)
+// True when a path is one the Git list shows. Only such a path is ever read, diffed or
+// copied from there, so a message cannot name an arbitrary file.
+const isListed = (path: unknown): path is string => (gitRows ?? []).some(f => f.path === path)
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -1344,6 +1383,12 @@ export const register: Register = on => {
           explorerSeen = now
           redraw = true
         }
+        // The Session view: the audit log, for example, appears with its first entry.
+        const places = JSON.stringify(await sessionPlaces($))
+        if (places !== placesSeen) {
+          placesSeen = places
+          redraw = true
+        }
       }
 
       if (tick % 2 === 0) {
@@ -1351,7 +1396,7 @@ export const register: Register = on => {
           const size = await auditSize($)
           if (size !== seen) {
             seen = size
-            redraw = shown(AUDIT)
+            if (shown(AUDIT)) redraw = true
             const auto = await newestAuto($)
             if (auto && auto !== lastAuto) {
               startAudit(true)
@@ -1646,40 +1691,13 @@ export const register: Register = on => {
     )
   })
 
-  // Changes tab: track the files Claude writes or edits.
-  on('tool.call', { tool: 'Write' }, async ($, e, next) => {
-    const ran = await next(e)
-    if (ran.deny === undefined && !ran.isError) {
-      const kind = (ran as any).result?.type === 'create' ? 'new' : 'edited'
-      const d = delta(ran, lines(e.content), 0)
-      await update($, files, l => bump(l, e.file_path, kind, d))
-    }
-    return ran
-  })
-
-  on('tool.call', { tool: 'Edit' }, async ($, e, next) => {
-    const ran = await next(e)
-    if (ran.deny === undefined && !ran.isError) {
-      const d = delta(ran, lines(e.new_string), lines(e.old_string))
-      await update($, files, l => bump(l, e.file_path, 'edited', d))
-    }
-    return ran
-  })
-
-  on('tool.call', { tool: 'NotebookEdit' }, async ($, e, next) => {
-    const ran = await next(e)
-    if (ran.deny === undefined && !ran.isError)
-      await update($, files, l => bump(l, e.notebook_path, 'edited', { added: lines(e.new_source), removed: 0 }))
-    return ran
-  })
-
   // What the keys in the Files and Git lists ask for (files.tsx posts one of these).
   // Every name or path is checked against a list this module made itself, so a message
   // cannot name an arbitrary file.
   on('ui.message', async ($, e, next) => {
     // The Files and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; refresh?: unknown; hide?: unknown; filter?: unknown; find?: unknown; findClose?: unknown; jump?: unknown; viewFound?: unknown; refFound?: unknown; focusFound?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
+    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; refresh?: unknown; hide?: unknown; filter?: unknown; find?: unknown; findClose?: unknown; jump?: unknown; viewFound?: unknown; refFound?: unknown; focusFound?: unknown; openPlace?: unknown; refPlace?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
     // The Git tab's action keys (c, p, z, s, u, b) and the choices of its `b` list.
     const act = (['commit', 'push', 'release', 'check', 'undo', 'branch'] as const).find(a => a === data?.act)
     if (fromList && act) {
@@ -1725,13 +1743,13 @@ export const register: Register = on => {
       ignoredSeen = null
       // While a search is showing, its list of files is read again too.
       if (explorerFind && !explorerFind.isLoading) {
-        const again = await searchFiles($, await $.session.cwd().catch(() => ''))
+        const again = await searchFiles($, await explorerTop($))
         if (explorerFind) explorerFind = { ...explorerFind, ...again, lows: again.files.map(f => f.toLowerCase()), shown: undefined }
       }
       $.ui.invalidate('ui.render')
       return {}
     }
-    // `h` in the Explorer: hide, or show again, what git ignores and names that start with a dot.
+    // `h` in the Explorer: show, or hide again, what git ignores and names that start with a dot.
     if (e.element === 'files' && data?.hide === true) {
       explorerHide = !explorerHide
       $.ui.invalidate('ui.render')
@@ -1756,7 +1774,7 @@ export const register: Register = on => {
         explorerFilter = ''
         explorerFind = { text, files: [], lows: [], isLoading: true, isPartial: false }
         $.ui.invalidate('ui.render')
-        const got = await searchFiles($, await $.session.cwd().catch(() => ''))
+        const got = await searchFiles($, await explorerTop($))
         // Meanwhile more letters may have been typed (kept), or the search closed (then nothing is set).
         const now = explorerFind as Search | null
         if (now?.isLoading) explorerFind = { ...now, ...got, lows: got.files.map(f => f.toLowerCase()), isLoading: false, shown: undefined }
@@ -1776,12 +1794,16 @@ export const register: Register = on => {
     // then selects the file). Only a file of the search's own list is acted on.
     if (e.element === 'files' && typeof data?.jump === 'string') {
       const hit = foundFile(data.jump)
-      const root = await $.session.cwd().catch(() => '')
+      const root = await explorerTop($)
       if (hit && root) {
         const cut = hit.lastIndexOf('/')
         explorerPath = cut < 0 ? root : underRoot(root, hit.slice(0, cut))
         explorerFind = null
         explorerFilter = ''
+        // The search also finds files that the folder's list hides, such as .gitignore.
+        // Then the hidden names are shown, so that the file can be seen and selected.
+        const name = clean(hit.slice(cut + 1))
+        if (explorerHide && !(await readFolder($, explorerPath)).rows.some(r => r.name === name)) explorerHide = false
       }
       $.ui.invalidate('ui.render')
       return {}
@@ -1789,13 +1811,13 @@ export const register: Register = on => {
     // `o` on a file the search found: show it in Total Commander.
     if (e.element === 'files' && typeof data?.focusFound === 'string') {
       const hit = foundFile(data.focusFound)
-      const root = await $.session.cwd().catch(() => '')
+      const root = await explorerTop($)
       if (hit && root) await openFolder($, underRoot(root, hit), true)
       return {}
     }
-    // Enter on a Changes or Git row: open the file.
+    // Enter on a Git row: open the file.
     if (fromList && typeof data?.open === 'string') {
-      if (await isListed($, data.open)) await openFile($, data.open)
+      if (isListed(data.open)) await openFile($, data.open)
       return {}
     }
     // The viewer was closed: show the list again.
@@ -1808,7 +1830,7 @@ export const register: Register = on => {
     const tab: 'files' | 'git' = e.element === 'git' ? 'git' : 'files'
     const extOf = (n: string) => (/\.([A-Za-z0-9]+)$/.exec(n)?.[1] ?? '').toLowerCase()
     // `v`: show a file's content. From the Explorer it is a file name in the folder
-    // being shown (matched against a fresh listing); from Changes or Git it is a path
+    // being shown (matched against a fresh listing); from Git it is a path
     // in the list. Markdown is formatted; any other text file is shown with line
     // numbers; a file with binary content is refused.
     if (fromList && (typeof data?.view === 'string' || typeof data?.viewPath === 'string' || typeof data?.viewFound === 'string')) {
@@ -1817,22 +1839,22 @@ export const register: Register = on => {
       if (typeof data.viewFound === 'string') {
         // A file the search found: only one of the search's own list is read.
         const hit = foundFile(data.viewFound)
-        const root = await $.session.cwd().catch(() => '')
+        const root = await explorerTop($)
         if (hit && root) {
           path = underRoot(root, hit)
           name = clean(split(path).name)
         }
       } else if (typeof data.view === 'string') {
         const wanted = data.view
-        const root = await $.session.cwd().catch(() => '')
+        const root = await explorerTop($)
         const here = explorerPath || root
         const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind !== 'dir' && clean(en.name) === wanted) : undefined
         if (found) {
           path = joinDir(here, found.name)
           name = wanted
         }
-      } else if (await isListed($, data.viewPath as string)) {
-        path = data.viewPath as string
+      } else if (isListed(data.viewPath)) {
+        path = data.viewPath
         name = clean(split(path).name)
       }
       if (path) {
@@ -1847,13 +1869,13 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
-    // `d` on a Changes or Git row: the file's uncommitted changes as a diff. A file
-    // git does not track yet is shown whole, every line as added.
+    // `d` on a Git row: the file's uncommitted changes as a diff. A file git does not
+    // track yet is shown whole, every line as added.
     // WARNING: this runs git on a path from the list only, with the repository's
     // diff and text-conversion programs switched off, so it cannot run anything else.
     if (fromList && typeof data?.diffPath === 'string') {
       const path = data.diffPath
-      if (await isListed($, path)) {
+      if (isListed(path)) {
         const name = clean(split(path).name)
         const ran = await $.process.run([...GIT_DIFF, '--', path]).catch(() => undefined)
         let text = ''
@@ -1878,22 +1900,28 @@ export const register: Register = on => {
     // separators). In the Files tab it is typed into the prompt box at the cursor; when
     // the box does not take it (a dialog is open, for example), and always in the Git
     // tab, it goes to the clipboard, ready to paste into the prompt.
-    if (fromList && (typeof data?.refEntry === 'string' || typeof data?.refPath === 'string' || typeof data?.refFound === 'string')) {
+    if (fromList && (typeof data?.refEntry === 'string' || typeof data?.refPath === 'string' || typeof data?.refFound === 'string' || typeof data?.refPlace === 'string')) {
       const root = await $.session.cwd().catch(() => '')
       let path = ''
       if (typeof data.refFound === 'string') {
         // A file the search found: only one of the search's own list is referred to.
         const hit = foundFile(data.refFound)
-        if (hit && root) path = underRoot(root, hit)
+        const top = await explorerTop($)
+        if (hit && top) path = underRoot(top, hit)
+      } else if (typeof data.refPlace === 'string') {
+        // A row of the Session view; a slash at the end marks a folder.
+        const place = await sessionPlace($, data.refPlace)
+        if (place) path = place.isFile ? place.path : `${place.path.replace(/[\\/]+$/, '')}/`
       } else if (typeof data.refEntry === 'string') {
-        const here = explorerPath || root
+        const here = explorerPath || (await explorerTop($))
         const found: Listed | undefined = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === data.refEntry) : undefined
         if (found) path = joinDir(here, found.name) + ((await leadsToDir($, here, found)) ? '/' : '')
-      } else if (await isListed($, data.refPath as string)) path = data.refPath as string
+      } else if (isListed(data.refPath)) path = data.refPath
       if (path) {
         const norm = path.replace(/\\/g, '/')
         const base = root.replace(/\\/g, '/').replace(/\/+$/, '')
-        const rel = base && norm.toLowerCase().startsWith(base.toLowerCase() + '/') ? norm.slice(base.length + 1) : norm
+        // The session's own folder has no path from itself, so it keeps its full one.
+        const rel = (base && norm.toLowerCase().startsWith(base.toLowerCase() + '/') && norm.slice(base.length + 1)) || norm
         // In the prompt a path with a space needs quotes, or the reference would end at the space.
         const ref = tab === 'files' && /\s/.test(rel) ? `@"${rel}"` : `@${rel}`
         if (tab === 'files' && (await intoPrompt($, ref))) {
@@ -1907,17 +1935,17 @@ export const register: Register = on => {
     }
     // Explorer view: go into a folder, or up one level. The name is matched against
     // a fresh listing of the current folder, so only a real subfolder is entered, and
-    // "up" never goes above the session's folder. A junction or symbolic link that
+    // "up" never goes above the Explorer's top folder. A junction or symbolic link that
     // leads to a folder is entered like a folder; what it shows may lie elsewhere on
     // the disk, which is why the list marks such a row with an arrow.
     if (fromList && (typeof data?.cd === 'string' || data?.cdUp === true)) {
-      const root = await $.session.cwd().catch(() => '')
+      const root = await explorerTop($)
       const here = explorerPath || root
       // The filter belonged to the folder that is left behind.
       explorerFilter = ''
       if (root) {
         if (data.cdUp === true) {
-          // Back at the top, use the session folder as given: "D:" alone, without its
+          // Back at the top, use that folder as given: "D:" alone, without its
           // slash, would mean another folder than "D:\\".
           const up = parentDir(here)
           if (!sameDir(here, root)) explorerPath = sameDir(up, root) ? root : up
@@ -1930,24 +1958,44 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
-    // `o` on a file of the Changes or Git list: show it in Total Commander. Only a
-    // path that one of the lists shows is acted on.
+    // `o` on a file of the Git list: show it in Total Commander. Only a path
+    // that the list shows is acted on.
     if (fromList && typeof data?.focusPath === 'string') {
-      if (await isListed($, data.focusPath)) await openFolder($, data.focusPath, true)
+      if (isListed(data.focusPath)) await openFolder($, data.focusPath, true)
       return {}
     }
-    // The top row of the Explorer view: open the session's own folder (not the
-    // subfolder being shown) in Total Commander.
+    // The top row of the Explorer view: open its top folder (not the subfolder being
+    // shown) in Total Commander.
     if (fromList && data?.openCurrent === true) {
-      const root = await $.session.cwd().catch(() => '')
+      const root = await explorerTop($)
       if (root) await openFolder($, root)
+      return {}
+    }
+    // Session view. Enter shows a folder in the Explorer (files.tsx has switched to that
+    // view) and opens a file with its default program; `o` (focus) shows either in Total
+    // Commander. One that is gone is not handed over, because the program would then
+    // open some other folder.
+    if (e.element === 'files' && typeof data?.openPlace === 'string') {
+      const place = await sessionPlace($, data.openPlace)
+      if (place && !(await $.fs.exists(place.path).catch(() => false))) {
+        $.ui.toast(`${clean(place.path)} could not be opened. It may have been deleted or renamed, or its drive is not connected.`)
+      } else if (place && data.focus === true) await openFolder($, place.path, place.isFile)
+      else if (place?.isFile) await openFile($, place.path)
+      else if (place) {
+        // The session's own folder is followed when it changes; any other one stays.
+        explorerBase = sameDir(place.path, await $.session.cwd().catch(() => '')) ? '' : place.path
+        explorerPath = ''
+        explorerFilter = ''
+        explorerFind = null
+      }
+      $.ui.invalidate('ui.render')
       return {}
     }
     // `o` on an Explorer item: a folder opens in Total Commander (or Windows Explorer
     // if that is not installed); a file by the same rule as the lists.
     if (fromList && typeof data?.openEntry === 'string') {
       const wanted = data.openEntry
-      const root = await $.session.cwd().catch(() => '')
+      const root = await explorerTop($)
       const here = explorerPath || root
       const found: Listed | undefined = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
       if (found) {
@@ -1966,14 +2014,14 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The two list tabs share the shaping of a row.
-  const shapeRow = (f: { path: string; kind: 'new' | 'edited'; added?: number; removed?: number }) => ({
+  // A changed file of the Git tab as files.tsx draws it.
+  const shapeRow = (f: GitRow) => ({
     name: clean(split(f.path).name),
     dir: clean(split(f.path).dir),
     path: f.path,
     kind: f.kind,
-    added: f.added ?? 0,
-    removed: f.removed ?? 0,
+    added: f.added,
+    removed: f.removed,
   })
 
   // When one of this plugin's list modules fails to load or to draw, say so in
@@ -1996,28 +2044,39 @@ export const register: Register = on => {
     return {}
   })
 
-  // Draw the Files tab: its Changes view (the files Claude wrote or edited) and its
-  // Explorer view; the lists themselves are the client module files.tsx.
+  // Draw the Files tab: its Explorer view and its Session view (the folders and files of
+  // the session); the lists themselves are the client module files.tsx.
   on('ui.render', { component: 'Pane', requestId: FILES }, async ($, e) => {
     const els = $.ui.resolve(e)
     const { Box, Text } = els
-    if (!('Client' in els)) return <Text dimColor>The changed-files list needs the terminal or desktop app.</Text>
+    if (!('Client' in els)) return <Text dimColor>The list of files needs the terminal or desktop app.</Text>
     const { Client } = els
-    const list = await read($, files)
-    const rows = [...list].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).map(shapeRow)
     // Explorer view: the current folder (the session's folder to start), folders
     // first. A ".." row goes up when the person is inside a subfolder.
-    const root = await $.session.cwd().catch(() => '')
-    // A folder outside the session's folder (it changed with /cd) is dropped.
+    // A redraw that only scrolls or narrows a list uses what was last read (see below).
+    if (!isCachedDraw || placesDrawn.length === 0) {
+      placesDrawn = await sessionPlaces($)
+      placesSeen = JSON.stringify(placesDrawn)
+    }
+    // A folder that is no longer part of the session is no longer browsed.
+    if (explorerBase && !placesDrawn.some(p => !p.isFile && sameDir(p.path, explorerBase))) explorerBase = ''
+    let root = await explorerTop($)
+    // A folder outside the top folder (the session's folder changed with /cd) is dropped.
     if (!explorerPath || !root || !insideDir(explorerPath, root)) explorerPath = root
     // A redraw that only scrolls or narrows the list uses the folder as it was last
     // read, so that the mouse wheel and typing do not read the disk for every step.
     const isCached = isCachedDraw && folderDrawn?.dir === explorerPath && folderDrawn.isHiding === explorerHide
     isCachedDraw = false
     let folder = isCached && folderDrawn ? folderDrawn : await readFolder($, explorerPath)
-    // The folder being shown is gone (deleted or renamed): show the session's folder.
+    // The folder being shown is gone (deleted or renamed): show the top folder, and when
+    // that is gone too and is not the session's own, the session's.
     if (folder.seen === GONE && root && !sameDir(explorerPath, root)) {
       explorerPath = root
+      folder = await readFolder($, explorerPath)
+    }
+    if (folder.seen === GONE && explorerBase) {
+      explorerBase = ''
+      explorerPath = root = await explorerTop($)
       folder = await readFolder($, explorerPath)
     }
     folderDrawn = folder
@@ -2043,20 +2102,23 @@ export const register: Register = on => {
       total = matching.length
       all = folder.rows.length
       if (words.length > 0) {
-        note = total === 0 ? `No name in this folder contains "${explorerFilter}".` : ''
+        note = total === 0 ? `No name in this folder contains "${explorerFilter}".${folder.hidden > 0 ? ` Hidden names (${folder.hidden}) were not looked at: Enter, then h, shows them.` : ''}` : ''
       } else {
         // A ".." row goes up when the person is inside a subfolder, and the first row
-        // opens the session's folder in Total Commander. Neither is shown in a narrowed list.
+        // opens the top folder in Total Commander. Neither is shown in a narrowed list.
         if (canGoUp) explorer.unshift({ name: '..', isDir: true })
-        explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' })
+        explorer.unshift({ name: `Open ${explorerBase ? 'top' : 'session'} folder in Total Commander`, isDir: false, special: 'tc' })
       }
     }
+    const places = placesDrawn.map(p => ({ ...p, path: clean(p.path) }))
+    // The folder named above the list: a search looks through the whole top folder.
+    const explorerDir = clean(explorerFind ? root : explorerPath)
     return (
       <Box flexDirection="column">
         <Client
           key="files"
           module="./files.tsx"
-          props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerPath), explorerUp: canGoUp, explorerTotal: total, explorerAll: all, explorerHidden: folder.hidden, explorerHide, explorerFilter, explorerFind: explorerFind ? explorerFind.text : null, explorerPartial: explorerFind?.isPartial === true, explorerNote: note, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }}
+          props={{ mode: 'session', explorer, places, explorerDir, explorerUp: canGoUp, explorerTotal: total, explorerAll: all, explorerHidden: folder.hidden, explorerHide, explorerFilter, explorerFind: explorerFind ? explorerFind.text : null, explorerPartial: explorerFind?.isPartial === true, explorerNote: note, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }}
           width="100%"
           height={bodyRows(e)}
           autoFocus
@@ -2092,7 +2154,7 @@ export const register: Register = on => {
         <Client
           key="git"
           module="./files.tsx"
-          props={{ mode: 'git', rows: [], git, gitNote, gitNotRepo, gitInfo, gitMessage, gitRemote, gitBlocks: gitBlocks(), gitConfirm: gitArmed?.text ?? '', gitDoing, gitMenu: gitMenu && { title: gitMenu.title, items: gitMenu.items }, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }}
+          props={{ mode: 'git', git, gitNote, gitNotRepo, gitInfo, gitMessage, gitRemote, gitBlocks: gitBlocks(), gitConfirm: gitArmed?.text ?? '', gitDoing, gitMenu: gitMenu && { title: gitMenu.title, items: gitMenu.items }, view: viewDoc?.tab === 'git' ? viewDoc : null, cols: bodyCols(e) }}
           width="100%"
           height={bodyRows(e)}
           autoFocus

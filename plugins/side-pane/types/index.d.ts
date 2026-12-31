@@ -1,15 +1,3 @@
-export type ChangedFile = {
-  /** Absolute path as Claude passed it to the tool. */
-  path: string
-  /** `new` when Write created it, `edited` otherwise. */
-  kind: 'new' | 'edited'
-  /** Lines added / removed in total this session (absent in older saved state). */
-  added?: number
-  removed?: number
-  /** Time of the latest change, ms since epoch. */
-  at?: number
-}
-
 export type AgentRun = {
   id: string
   /** The subagent's type (`Explore`, `general-purpose`, ...), or `agent` when none was named. */
@@ -71,7 +59,6 @@ export type GitMenu = { title: string; items: { id: string; label: string; detai
 declare module 'claude-code' {
   interface PluginState {
     'side-pane': {
-      files: Shaped<ChangedFile[]>
       agents: Shaped<AgentRun[]>
     }
   }
