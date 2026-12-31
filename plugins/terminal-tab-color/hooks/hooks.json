@@ -1,0 +1,21 @@
+{
+  "description": "Give the Windows Terminal tab its project's colour when a session starts",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "-I",
+              "-S",
+              "${CLAUDE_PLUGIN_ROOT}/scripts/tab_color.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

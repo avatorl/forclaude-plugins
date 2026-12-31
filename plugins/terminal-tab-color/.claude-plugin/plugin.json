@@ -1,0 +1,22 @@
+{
+  "name": "terminal-tab-color",
+  "version": "1.0.0",
+  "description": "Gives each project its own Windows Terminal tab colour, so you can see which Claude session you are typing into. The colour is remembered per project; new projects get a random one and a chooser pane. Windows only; needs Windows Terminal and Python.",
+  "author": {
+    "name": "avatorl",
+    "url": "https://github.com/avatorl"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/terminal-tab-color",
+  "repository": "https://github.com/avatorl/forclaude-plugins/tree/main/plugins/terminal-tab-color",
+  "network": {
+    "hosts": []
+  },
+  "keywords": [
+    "tab-color",
+    "windows-terminal",
+    "sessions",
+    "hooks",
+    "windows"
+  ]
+}

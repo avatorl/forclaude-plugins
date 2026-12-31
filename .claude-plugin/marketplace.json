@@ -32,6 +32,11 @@
       "name": "status-line",
       "source": "./plugins/status-line",
       "description": "Multi-line PowerShell status line for Claude Code on Windows: context bar, session tokens, time and cost, Git state, and rate limits with a pace calendar."
+    },
+    {
+      "name": "terminal-tab-color",
+      "source": "./plugins/terminal-tab-color",
+      "description": "Gives each project its own Windows Terminal tab colour, remembered between sessions, so you can see which Claude session you are typing into."
     }
   ]
 }

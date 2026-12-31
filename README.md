@@ -8,7 +8,7 @@ This is one marketplace, named `avatorl`. Add it once, then install whichever pl
 /plugin marketplace add avatorl/forclaude-plugins
 ```
 
-All five plugins are for Windows. Each has its own README with the full details and an MIT license.
+All six plugins are for Windows. Each has its own README with the full details and an MIT license.
 
 ## Plugins in this marketplace
 
@@ -19,10 +19,11 @@ All five plugins are for Windows. Each has its own README with the full details 
 | [side-pane](#side-pane) | A live pane with the session's files, Git changes, subagents, and failed or blocked actions. | `/plugin install side-pane@avatorl` |
 | [sound-and-toast](#sound-and-toast) | Short movie-quote sounds when Claude finishes, needs you or fails, plus Windows pop-ups when it is waiting. | `/plugin install sound-and-toast@avatorl` |
 | [status-line](#status-line) | A four-row status bar with context, cost, Git state and usage limits at a glance. | `/plugin install status-line@avatorl` |
+| [terminal-tab-color](#terminal-tab-color) | Gives each project its own tab colour, so you can see which session you are typing into. | `/plugin install terminal-tab-color@avatorl` |
 
 **Two of them work together:** guard-and-audit writes the log of blocked, asked-about and failed actions, and side-pane's Audit tab shows that log live, next to your chat. Without guard-and-audit, the Audit tab stays empty. Without side-pane, you can still read the log with `/guard-log-review`.
 
-Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [sound-and-toast](plugins/sound-and-toast) · [status-line](plugins/status-line)
+Full details: [guard-and-audit](plugins/guard-and-audit) · [image-viewer](plugins/image-viewer) · [side-pane](plugins/side-pane) · [sound-and-toast](plugins/sound-and-toast) · [status-line](plugins/status-line) · [terminal-tab-color](plugins/terminal-tab-color)
 
 ---
 
@@ -187,6 +188,35 @@ You can choose what it shows by creating `~/.claude/claude-status-line.json`. Fo
 ```
 
 [Full details, all settings and how to uninstall →](plugins/status-line)
+
+---
+
+## terminal-tab-color
+
+**Give each project its own tab colour, so you always know which Claude you are typing into.**
+
+![terminal-tab-color: three Windows Terminal tabs in blue, orange and purple, and a pane with 14 colours to choose from](plugins/terminal-tab-color/docs/screenshot.png)
+
+When a session starts, its tab gets the project's colour. A new project gets a random one, and a small pane opens where you can choose another of the 14 colours with the arrow keys. The colour is remembered, so every session in that project looks the same. Type `/tab-color`, or say "make this tab blue", to change it later.
+
+**Why you might want it:** with several sessions open, it's easy to type a request into the wrong one.
+
+**Requirements**
+- Windows 10 or 11
+- [Windows Terminal](https://aka.ms/terminal)
+- Python 3.10 or newer, run as `python`
+
+**Install**
+
+```
+/plugin install terminal-tab-color@avatorl
+```
+
+Then start a new session.
+
+The colour is saved in a small file in each project, `.claude\tab-color.txt`. Nothing leaves your computer, and your terminal settings are not changed.
+
+[Full details, and how to hide the file from Git →](plugins/terminal-tab-color)
 
 ---
 
