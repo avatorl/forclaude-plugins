@@ -308,3 +308,16 @@ test('in a narrow pane every key and the next step can still be read', async ($,
   const ui = await open($, 28)
   for (const text of [/Branch: main/, /Next: c to commit/, /s check/, /c commit/, /u undo commit/, /b branch/]) await shows(ui, text)
 })
+
+test('@ on a Git row still copies the path, and types nothing into the prompt', async ($, on) => {
+  repo(on, { status: ' M a.txt\0' })
+  const copied: string[] = []
+  const filled: any[] = []
+  on('ui.copy', (_: any, e: any) => (copied.push(String(e.text)), { value: { isCopied: true } }))
+  on('prompt.fill', (_: any, e: any) => (filled.push(e), { isFilled: true }))
+  const ui = await open($)
+  await ui.key({ key: '@' })
+  expect(copied.length).toBe(1)
+  expect(copied[0]).toMatch(/^@.*a\.txt$/)
+  expect(filled).toEqual([])
+})

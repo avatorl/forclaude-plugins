@@ -42,6 +42,23 @@ const COMMIT_NOTE =
 // is the session's folder; the person can go down into subfolders and back up, but
 // never above the session's folder.
 let explorerPath = ''
+// Most items of one folder that the Explorer lists; the footer says when more exist.
+const MAX_ENTRIES = 500
+// Most links (junctions, symbolic links) of one folder that are looked up to see
+// whether they lead to a folder; any further ones are shown as files.
+const MAX_LINKS = 50
+// True while the Explorer leaves out what git ignores and names that start with a dot (`h`).
+let explorerHide = false
+// The names in the Explorer's folder when it was last drawn, as one text. The timer
+// compares a fresh listing with it, so the tab is drawn again only when a name
+// appeared or disappeared.
+let explorerSeen = ''
+// The names git ignores in one folder, kept until that folder's names change, so
+// git is not asked again for every redraw.
+let ignoredSeen: { key: string; names: Set<string> } | null = null
+// Rows the person asked the Files tab to scroll with the mouse wheel or the page
+// keys, added up since the session started; files.tsx moves by the difference.
+let filesWheel = 0
 // The file or diff shown in place of a tab's list (set by `v` and `d`), or null.
 // isCheck marks the reviewer's report, which `s` opens.
 let viewDoc: { tab: 'files' | 'git'; name: string; text: string; kind: 'md' | 'diff' | 'text'; ext: string; isCheck?: boolean } | null = null
@@ -139,6 +156,94 @@ const readStart = async ($: any, path: string): Promise<{ text: string; isCut: b
 
 // A NUL character near the start means the file is not text.
 const isBinary = (text: string) => text.slice(0, 8000).includes('\u0000')
+
+// One item of a folder as `$.fs.list` reports it.
+type Listed = { name: string; kind: 'file' | 'dir' | 'other'; isLink?: boolean }
+
+// True when a listed item is a folder, or a link (a junction or a symbolic link)
+// that leads to one. A link is looked up with one more call; a broken link is not a folder.
+const leadsToDir = async ($: any, dir: string, en: Listed): Promise<boolean> =>
+  en.kind === 'dir' || (!!en.isLink && (await $.fs.stat(joinDir(dir, en.name)).then((s: any) => s.kind === 'dir').catch(() => false)))
+
+// What stands for the names of a folder that could not be listed (it was deleted, for
+// example). No real listing gives this text.
+const GONE = '\u0000'
+
+// The names of a folder as one text, to compare two listings.
+const namesOf = (listed: readonly Listed[]) => listed.map(en => `${en.kind}${en.isLink ? '@' : ''}:${en.name}`).sort().join('\n')
+
+// Which of a folder's items git ignores. It asks `git check-ignore` once for all the
+// names (folders with a trailing slash, as ignore rules expect) and gets back the
+// ignored ones; outside a repository git answers with an error, and nothing counts as ignored.
+// WARNING: this starts git in the folder being shown. It only reads the ignore rules:
+// GIT_READ switches off the repository's file-watching program, and check-ignore
+// runs no other program and changes nothing.
+const ignoredNames = async ($: any, dir: string, items: readonly { raw: string; isDir: boolean }[]): Promise<Set<string>> => {
+  const key = `${dir}\n${items.map(it => it.raw).join('\n')}`
+  if (ignoredSeen?.key === key) return ignoredSeen.names
+  const names = new Set<string>()
+  if (items.length > 0) {
+    const stdin = items.map(it => it.raw + (it.isDir ? '/' : '')).join('\u0000') + '\u0000'
+    const ran = await $.process.run([...GIT_READ, 'check-ignore', '--stdin', '-z'], { cwd: dir, stdin }).catch(() => undefined)
+    if (ran?.exitCode === 0) for (const p of String(ran.stdout).split('\u0000')) if (p) names.add(p.replace(/\/$/, ''))
+  }
+  ignoredSeen = { key, names }
+  return names
+}
+
+// One row of the Explorer: a file or folder. isLink marks a junction or symbolic
+// link (isBroken: it leads nowhere).
+type ExplorerRow = { name: string; isDir: boolean; isLink?: true; isBroken?: true }
+
+// Reads the folder the Explorer shows: folders first, then files, A to Z, at most
+// MAX_ENTRIES of them. `total` counts all items that are not hidden, `hidden` those
+// left out by `h`, and `seen` is the text the timer compares (GONE when the folder
+// could not be listed).
+const readExplorer = async ($: any, dir: string): Promise<{ rows: ExplorerRow[]; total: number; hidden: number; seen: string }> => {
+  const listed: Listed[] | undefined = dir ? await $.fs.list(dir).catch(() => undefined) : undefined
+  if (!listed) return { rows: [], total: 0, hidden: 0, seen: GONE }
+  // What each link leads to; only the first MAX_LINKS are looked up.
+  let links = 0
+  const items: { raw: string; isDir: boolean; isLink: boolean; isBroken: boolean }[] = []
+  for (const en of listed) {
+    if (!en.isLink) {
+      items.push({ raw: en.name, isDir: en.kind === 'dir', isLink: false, isBroken: false })
+      continue
+    }
+    const kind: string = ++links > MAX_LINKS ? 'file' : await $.fs.stat(joinDir(dir, en.name)).then((s: any) => String(s.kind)).catch(() => '')
+    items.push({ raw: en.name, isDir: kind === 'dir', isLink: true, isBroken: kind === '' })
+  }
+  // `h`: leave out names that start with a dot and what git ignores.
+  let kept = items
+  if (explorerHide) {
+    const ignored = await ignoredNames($, dir, items)
+    kept = items.filter(it => !it.raw.startsWith('.') && !ignored.has(it.raw))
+  }
+  const rows = kept
+    .map((it): ExplorerRow => ({ name: clean(it.raw), isDir: it.isDir, ...(it.isLink ? { isLink: true as const } : {}), ...(it.isBroken ? { isBroken: true as const } : {}) }))
+    .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  return { rows: rows.slice(0, MAX_ENTRIES), total: rows.length, hidden: items.length - kept.length, seen: namesOf(listed) }
+}
+
+// The Explorer's folder as it was last read for a drawing, and whether the drawing now
+// asked for is only a scroll (see the `ui.scroll` hook).
+let folderDrawn: { dir: string; isHiding: boolean; folder: Awaited<ReturnType<typeof readExplorer>> } | null = null
+let isWheelDraw = false
+
+// Types a file reference into the prompt box at the cursor, with a space after it
+// (and before it, when the draft does not end in one), so the person can go on
+// typing. Returns false when the box did not take it: a dialog is open, the session
+// has no prompt box, or this version of Claude Code has no such call.
+const intoPrompt = async ($: any, ref: string): Promise<boolean> => {
+  try {
+    const box = await $.prompt.read()
+    const before = String(box?.text ?? '').slice(0, Number(box?.cursor ?? 0))
+    const filled = await $.prompt.fill({ text: `${before !== '' && !/\s$/.test(before) ? ' ' : ''}${ref} `, mode: 'insert' })
+    return filled?.isFilled === true
+  } catch {
+    return false
+  }
+}
 
 // Number of lines in a string (0 for an empty or missing one).
 const lines = (s: unknown) => (typeof s === 'string' && s.length > 0 ? s.split('\n').length : 0)
@@ -1088,6 +1193,8 @@ export const register: Register = on => {
       .catch(() => undefined)
 
     // One timer, every 5 s, that works only for the tab being shown:
+    // - Files (every tick): the Explorer's folder is listed again, with one call, and
+    //   the tab is drawn again only when a name appeared or disappeared.
     // - Audit (every other tick, so every 10 s): the log is written by other
     //   hooks, so look at its size and redraw when it grew. This one also works while
     //   the tab is not showing: a new AUTO entry opens the pane on Audit.
@@ -1113,6 +1220,18 @@ export const register: Register = on => {
         redraw = true
       }
       gitWasShown = shown(GIT)
+
+      // Files: files made or removed outside the pane (by Claude, a command or another
+      // program) show up within 5 seconds. Remembering the new names here, and not
+      // only when the tab is drawn, keeps one change from asking for a redraw twice.
+      if (shown(FILES) && explorerPath) {
+        const listed: Listed[] | undefined = await $.fs.list(explorerPath).catch(() => undefined)
+        const now = listed ? namesOf(listed) : GONE
+        if (now !== explorerSeen) {
+          explorerSeen = now
+          redraw = true
+        }
+      }
 
       if (tick % 2 === 0) {
         try {
@@ -1417,7 +1536,7 @@ export const register: Register = on => {
   on('ui.message', async ($, e, next) => {
     // The Files and the Git tab draw the same list module.
     const fromList = e.element === 'files' || e.element === 'git'
-    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
+    const data = e.data as { view?: unknown; viewPath?: unknown; diffPath?: unknown; refEntry?: unknown; refPath?: unknown; viewClose?: unknown; open?: unknown; openEntry?: unknown; cd?: unknown; cdUp?: unknown; focus?: unknown; focusPath?: unknown; openCurrent?: unknown; refresh?: unknown; hide?: unknown; git?: unknown; gitInit?: unknown; act?: unknown; again?: unknown; choice?: unknown; menuClose?: unknown; disarm?: unknown } | null
     // The Git tab's action keys (c, p, z, s, u, b) and the choices of its `b` list.
     const act = (['commit', 'push', 'release', 'check', 'undo', 'branch'] as const).find(a => a === data?.act)
     if (fromList && act) {
@@ -1454,6 +1573,19 @@ export const register: Register = on => {
       gitMessage = ''
       await loadGit($)
       void fetchGit($)
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `r` in the Files tab: read the Explorer's folder again. The ignore rules are
+    // asked for again too, in case a .gitignore changed.
+    if (e.element === 'files' && data?.refresh === true) {
+      ignoredSeen = null
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    // `h` in the Explorer: hide, or show again, what git ignores and names that start with a dot.
+    if (e.element === 'files' && data?.hide === true) {
+      explorerHide = !explorerHide
       $.ui.invalidate('ui.render')
       return {}
     }
@@ -1530,30 +1662,38 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
       return {}
     }
-    // `@` on a row: put `@path` (relative to the session's folder, with / separators)
-    // on the clipboard, ready to paste into the prompt. There is no call that types
-    // into the prompt box itself, so the clipboard is the way.
+    // `@` on a row: the reference `@path` (relative to the session's folder, with /
+    // separators). In the Files tab it is typed into the prompt box at the cursor; when
+    // the box does not take it (a dialog is open, for example), and always in the Git
+    // tab, it goes to the clipboard, ready to paste into the prompt.
     if (fromList && (typeof data?.refEntry === 'string' || typeof data?.refPath === 'string')) {
       const root = await $.session.cwd().catch(() => '')
       let path = ''
       if (typeof data.refEntry === 'string') {
         const here = explorerPath || root
-        const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === data.refEntry) : undefined
-        if (found) path = joinDir(here, found.name) + (found.kind === 'dir' ? '/' : '')
+        const found: Listed | undefined = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === data.refEntry) : undefined
+        if (found) path = joinDir(here, found.name) + ((await leadsToDir($, here, found)) ? '/' : '')
       } else if (await isListed($, data.refPath as string)) path = data.refPath as string
       if (path) {
         const norm = path.replace(/\\/g, '/')
         const base = root.replace(/\\/g, '/').replace(/\/+$/, '')
         const rel = base && norm.toLowerCase().startsWith(base.toLowerCase() + '/') ? norm.slice(base.length + 1) : norm
-        const ref = `@${rel}`
-        const copied = await $.ui.copy({ text: ref }).catch(() => ({ isCopied: false }))
-        $.ui.toast(copied.isCopied ? `Copied ${clean(ref)}. Paste it into the prompt.` : 'The clipboard could not be used here.')
+        // In the prompt a path with a space needs quotes, or the reference would end at the space.
+        const ref = tab === 'files' && /\s/.test(rel) ? `@"${rel}"` : `@${rel}`
+        if (tab === 'files' && (await intoPrompt($, ref))) {
+          $.ui.toast(`Added ${clean(ref)} to the prompt. Press Esc to go on typing there.`)
+        } else {
+          const copied = await $.ui.copy({ text: ref }).catch(() => ({ isCopied: false }))
+          $.ui.toast(copied.isCopied ? `Copied ${clean(ref)}. Paste it into the prompt.` : 'The clipboard could not be used here.')
+        }
       }
       return {}
     }
     // Explorer view: go into a folder, or up one level. The name is matched against
     // a fresh listing of the current folder, so only a real subfolder is entered, and
-    // "up" never goes above the session's folder.
+    // "up" never goes above the session's folder. A junction or symbolic link that
+    // leads to a folder is entered like a folder; what it shows may lie elsewhere on
+    // the disk, which is why the list marks such a row with an arrow.
     if (fromList && (typeof data?.cd === 'string' || data?.cdUp === true)) {
       const root = await $.session.cwd().catch(() => '')
       const here = explorerPath || root
@@ -1565,8 +1705,8 @@ export const register: Register = on => {
           if (!sameDir(here, root)) explorerPath = sameDir(up, root) ? root : up
         } else {
           const wanted = data.cd as string
-          const found = (await $.fs.list(here).catch(() => [])).find((en: any) => en.kind === 'dir' && clean(en.name) === wanted)
-          if (found) explorerPath = joinDir(here, found.name)
+          const found: Listed | undefined = (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted)
+          if (found && (await leadsToDir($, here, found))) explorerPath = joinDir(here, found.name)
         }
       }
       $.ui.invalidate('ui.render')
@@ -1591,10 +1731,10 @@ export const register: Register = on => {
       const wanted = data.openEntry
       const root = await $.session.cwd().catch(() => '')
       const here = explorerPath || root
-      const found = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
+      const found: Listed | undefined = here ? (await $.fs.list(here).catch(() => [])).find((en: any) => clean(en.name) === wanted) : undefined
       if (found) {
         const path = joinDir(here, found.name)
-        if (found.kind === 'dir') {
+        if (await leadsToDir($, here, found)) {
           await openFolder($, path)
         } else if (data.focus === true) {
           // `o` on a file: its folder in Total Commander, cursor on the file.
@@ -1626,6 +1766,18 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The mouse wheel and the page keys over the Files tab. The tab fills the pane exactly,
+  // so the pane itself has nothing to scroll; the rows asked for (`e.by`, negative
+  // towards the top) are added up and handed to files.tsx, which moves its own list
+  // or the viewer. Not answering with `next` leaves the pane's window where it is.
+  on('ui.scroll', { component: 'Pane', requestId: FILES }, async ($, e, next) => {
+    if (e.origin.kind !== 'person') return next(e)
+    filesWheel += e.by
+    isWheelDraw = true
+    $.ui.invalidate('ui.render')
+    return {}
+  })
+
   // Draw the Files tab: its Changes view (the files Claude wrote or edited) and its
   // Explorer view; the lists themselves are the client module files.tsx.
   on('ui.render', { component: 'Pane', requestId: FILES }, async ($, e) => {
@@ -1640,18 +1792,26 @@ export const register: Register = on => {
     const root = await $.session.cwd().catch(() => '')
     // A folder outside the session's folder (it changed with /cd) is dropped.
     if (!explorerPath || !root || !insideDir(explorerPath, root)) explorerPath = root
-    const listed: any[] = explorerPath ? await $.fs.list(explorerPath).catch(() => []) : []
-    const explorer = listed
-      .map(en => ({ name: clean(en.name), isDir: en.kind === 'dir' }))
-      .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-      .slice(0, 500)
+    // A redraw that only scrolls (the mouse wheel) uses the folder as it was last read,
+    // so that turning the wheel does not read the disk for every step.
+    const isScroll = isWheelDraw && folderDrawn?.dir === explorerPath && folderDrawn.isHiding === explorerHide
+    isWheelDraw = false
+    let folder = isScroll && folderDrawn ? folderDrawn.folder : await readExplorer($, explorerPath)
+    // The folder being shown is gone (deleted or renamed): show the session's folder.
+    if (folder.seen === GONE && root && !sameDir(explorerPath, root)) {
+      explorerPath = root
+      folder = await readExplorer($, explorerPath)
+    }
+    folderDrawn = { dir: explorerPath, isHiding: explorerHide, folder }
+    explorerSeen = folder.seen
+    const explorer: (ExplorerRow & { special?: 'tc' })[] = [...folder.rows]
     const canGoUp = !!root && !sameDir(explorerPath, root)
     if (canGoUp) explorer.unshift({ name: '..', isDir: true })
     // The first row opens the session's folder in Total Commander.
-    explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' } as any)
+    explorer.unshift({ name: 'Open session folder in Total Commander', isDir: false, special: 'tc' })
     return (
       <Box flexDirection="column">
-        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerPath), explorerUp: canGoUp, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
+        <Client key="files" module="./files.tsx" props={{ mode: 'session', rows, explorer, explorerDir: clean(explorerPath), explorerUp: canGoUp, explorerTotal: folder.total, explorerHidden: folder.hidden, explorerHide, wheel: filesWheel, view: viewDoc?.tab === 'files' ? viewDoc : null, cols: bodyCols(e) }} width="100%" height={bodyRows(e)} autoFocus />
       </Box>
     )
   })
